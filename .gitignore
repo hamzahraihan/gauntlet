@@ -1,0 +1,4 @@
+# Gauntlet build output and runtime state
+/gauntlet
+/gauntlet.exe
+/.gauntlet/
