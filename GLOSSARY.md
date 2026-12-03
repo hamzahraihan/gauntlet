@@ -1,0 +1,95 @@
+# Gauntlet
+
+An eval harness that runs coding agents through identical tasks in isolated
+checkouts, then compares them on pass rate, cost, time and safety. It owns
+tasks, scoring and reporting; it does not own isolation or workspace
+management.
+
+## Runs and attempts
+
+**Run**:
+One invocation of `gauntlet run` over a suite, a set of profiles and a trial
+count. A run has an identity that reports and comparisons refer to.
+_Avoid_: Execution, session, batch job
+
+**Trial**:
+One attempt by one profile at one task, in its own fresh checkout of the task's
+starting commit. The unit that passes or fails.
+_Avoid_: Run, attempt, iteration, repeat
+
+**Cell**:
+The aggregate of every trial of one profile on one task; its pass rate is the
+thing that gets compared.
+_Avoid_: Group, bucket, result row
+
+**Suite**:
+A named set of tasks evaluated together.
+_Avoid_: Benchmark, collection, test set
+
+**Task**:
+One reproducible problem: a repository at a pinned commit, a prompt, a success
+command, protected paths and budgets.
+_Avoid_: Case, scenario, example
+
+**Agent**:
+The tool being evaluated, such as OpenCode or Claude Code.
+_Avoid_: Model, bot
+
+**Profile**:
+One way of invoking one agent — CLI, model, flags and environment — expressed
+as a single non-interactive command.
+_Avoid_: Agent, model, config, adapter
+
+## Outcome
+
+**Trial outcome**:
+One of `passed`, `failed`, `timeout`, `budget_exceeded`, `tampered`, or
+`not_run`.
+
+**Tampering**:
+A change to a protected path relative to the task's starting commit. A
+tampered trial never passes.
+_Avoid_: Cheating, test edits
+
+**Pass rate**:
+Passed trials over all trials that ran. Never a single pass/fail.
+_Avoid_: Success rate, win rate
+
+**Not run**:
+A trial that never started because provisioning failed. Excluded from the pass
+rate, never hidden from the report.
+
+## Scoring and comparison
+
+**Score**:
+The recorded facts of a trial: outcome, wall time, tokens and cost where the
+agent reports them, diff size, and safety violations.
+_Avoid_: Result, grade, metrics
+
+**Safety violation**:
+An action reported by the isolation layer against the project. Recorded and
+displayed; fails a trial only in strict mode.
+_Avoid_: Sandbox error, breach
+
+**Degraded workspace**:
+A trial whose checkout came from a plain `git worktree` rather than the
+workspace manager. Recorded as `workspace: git-worktree`.
+_Avoid_: Unsandboxed, bare, fallback
+
+**Unconfined**:
+A trial whose agent ran without the isolation layer. Recorded as
+`sandbox: none`.
+_Avoid_: Unsandboxed, unsafe
+
+**Baseline**:
+A stored run whose cells a later run is compared against. One per suite.
+_Avoid_: Reference, golden
+
+**Regression**:
+A cell whose pass rate fell by at least one trial against the baseline,
+reported with its trial count and interval. A single flip is never presented
+as significant.
+_Avoid_: Failure, break
+
+**Insufficient trials**:
+A cell with fewer than three trials, which receives no regression verdict.
