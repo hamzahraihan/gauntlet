@@ -1,0 +1,162 @@
+# AGENTS.md: Gauntlet
+
+## What this is
+
+Gauntlet is an eval and observability harness for AI coding agents. It runs the same coding task across several agents or models, each in an isolated, sandboxed git worktree, then scores and compares the results.
+
+Tagline: *Run your agents through the gauntlet. Know which one actually works.*
+
+It answers three questions with data instead of gut feeling:
+
+1. Is this model or agent good enough for my kind of tasks?
+2. Did my prompt, skill or config change make results better or worse?
+3. Which agent solves my tasks most cheaply and safely?
+
+## Position in the ecosystem
+
+Gauntlet is the third piece of a trio and must **reuse** the other two, not reimplement them.
+
+- **agentbox** (Rust CLI, Linux only: bubblewrap + Landlock): confines an agent to a project folder and reports violations. Invoked as `agentbox run --project <dir> -- <cmd>`; events are JSONL on stdout and violations land in `~/.config/agentbox/violations.jsonl`. Known limitation: its ADR 0009 admits silent `EACCES` denials produce no violation event, so the feed is incomplete.
+- **Antakarsa** (Go): creates and manages git worktrees for parallel agents. Gauntlet uses its worktree lifecycle commands (`create-task`, `list-tasks`, `wait`, `get-diff`, `kill-task`) with `--json` and takes `worktree_path` from the result. Gauntlet does **not** use Antakarsa to launch agents: Antakarsa's `--agent` names an agent, while Gauntlet compares profiles (model, flags, env). Gauntlet launches the profile command itself, inside the worktree Antakarsa created.
+- **Gauntlet** (this project): defines tasks, runs agents through them, scores outcomes, records traces, reports and detects regressions.
+
+Rule: Gauntlet owns **tasks, scoring and reporting**. It does not own isolation or workspace management.
+
+Degradation is recorded as two independent facts, on the run manifest and on every trial, and both are shown in the report header:
+
+- `workspace: antakarsa | git-worktree` — where the trial's checkout came from. A missing Antakarsa falls back to `git worktree add`, with a warning.
+- `sandbox: agentbox | none` — whether the agent ran confined. A missing agentbox means `none`, with a loud warning on stderr.
+
+Never collapse these into one `unsandboxed` flag: a real worktree with no confinement and a bare checkout with no confinement are different risks. `--require-sandbox` turns either degradation into a hard failure, for CI and WSL2 runs.
+
+## Core concepts
+
+- **Task**: a repo and full 40-character starting commit, a prompt, an optional setup command, a success command (e.g. `go test ./...`), protected path globs, and budgets (time, tokens, cost).
+- **Agent**: the tool being evaluated (OpenCode, Claude Code), not a model and not a profile.
+- **Profile**: one non-interactive way of invoking one agent — CLI, model, flags, env — expressed as a single command template with `{{prompt_file}}` and `{{workdir}}`. The agent is done when the process exits.
+- **Run**: one `gauntlet run` invocation over a suite, a set of profiles and a trial count. Identified by a sortable run-id.
+- **Trial**: one attempt by one profile at one task, in its own fresh checkout of the starting commit. The unit that passes or fails, with outcome `passed`, `failed`, `timeout`, `budget_exceeded`, `tampered`, or `not_run`.
+- **Cell**: the aggregate of all trials of one profile on one task; its pass rate is what gets compared.
+- **Suite**: a named set of tasks, discovered from `suites/<suite>/*.yaml`.
+- **Score**: the recorded facts of a trial — outcome, wall time, tokens and cost where the agent reports them (nullable, never estimated), diff size, and safety violations.
+- **Baseline**: a stored run's cells; one baseline per suite.
+- **Regression**: a cell whose pass rate dropped by at least one trial against the baseline.
+
+Pass is not just exit 0: a trial passes when the success command exits successfully **and** no protected path changed relative to the starting commit. A protected-path change marks the trial `tampered`, and a tampered trial never passes.
+
+Pass rate is passed trials over all trials that ran. Trials that never started are `not_run`, excluded from the pass rate but never hidden from the report. Fewer than three trials on a cell yields no regression verdict, only `insufficient trials`.
+
+## Tech stack
+
+- **Core runner and CLI: Go.** Single static binary, simple concurrency, and it avoids adding another Rust build.
+- **Agent invocation: declarative.** A profile is a command template in `gauntlet.yaml`; Go spawns it one-shot and waits for exit. TypeScript stays off the critical path.
+- **MCP server: TypeScript** (official MCP SDK), later. The unscoped npm name is taken, so any published package is scoped.
+- **Storage: SQLite.** Runs, trials, scores, traces and baselines under `.gauntlet/gauntlet.db`.
+- **Tracing: OpenTelemetry.** v1 emits spans for run → trial → success-command execution only; agent-step and tool-call spans wait for a profile with a structured output mode. Viewable in Langfuse over OTLP. No local viewer in v1.
+- **Dashboard: later.** Optional small React app. Not needed for v1.
+
+Constraint: development happens on a modest laptop (16GB RAM, HDD, no strong GPU, WSL2). Keep builds light, avoid heavy toolchains and large dependency trees, and never require a local GPU. Models are called through hosted or free-tier APIs.
+
+## Task spec format
+
+YAML, one file per task, stored in `suites/<suite>/<task>.yaml`.
+
+```yaml
+schema: 1
+id: fix-issue-5
+repo: https://github.com/example/small-repo     # or a local path
+commit: 3f9c2b1e5d7a40c8b6e2f1a9d0c3b5e7f8a1d2c4  # full 40-char SHA
+prompt: "Fix issue #5: the parser crashes on empty input."
+setup:                        # optional; runs before the agent; failure => not_run
+  command: "go mod download"
+  timeout: 300s
+success:
+  command: "go test ./..."
+  timeout: 300s
+protected:                    # optional; language defaults apply when absent
+  - "**/*_test.go"
+  - "testdata/**"
+budgets:
+  wall_time: 15m              # enforced live; exceeding it kills the trial => timeout
+  max_cost_usd: 0.50          # checked after the trial, only if the agent reported cost
+tags: [go, bugfix]
+```
+
+Rules:
+
+- Short SHAs are rejected: they can become ambiguous as the repo moves.
+- `allow_test_edits: true` disables tamper detection for a task that legitimately needs test changes. It should be rare and obvious in review.
+- The task spec lives outside the worktree, so an agent cannot edit its own success command.
+- A profile may tighten budgets, never widen them. `validate` rejects widened budgets.
+- Repos are cloned once into `.gauntlet/cache/<owner>-<repo>`; `--offline` forbids fetching.
+- `gauntlet validate` is fast and offline. `gauntlet validate --deep` provisions a checkout, runs setup and the success command, and rejects any task that already passes before an agent runs.
+- Setup runs before the agent and its output is never counted as the agent's diff. The diff covers tracked files plus untracked non-ignored files in the worktree.
+
+## CLI sketch
+
+```
+gauntlet init                              # scaffold suites/, gauntlet.yaml, .gitignore
+gauntlet validate [--deep]                 # check task specs; --deep rejects give-away tasks
+gauntlet run <suite> --profiles a,b --trials 3 [--parallel 2] [--require-sandbox] [--offline]
+gauntlet report [run-id]                   # table: pass rate (N, interval), cost, time, violations
+gauntlet baseline set <run-id>             # one baseline per suite
+gauntlet compare <run-id> --baseline       # 0 clean, 1 regression, 2 invalid/insufficient input
+gauntlet serve-mcp                         # later: MCP server exposing run/report tools
+```
+
+Defaults: `--trials 3`, `--parallel 2`, both recorded in the run manifest because wall time is scored.
+
+## v1 scope (finish this first)
+
+- 2 to 3 self-owned fixture tasks first (one Go, one TS, deterministic), then 3 to 5 tasks from small public repos with unambiguous tests; 5 to 10 total.
+- 2 agent profiles (e.g. OpenCode with two different models). Claude Code and Gemini CLI are installed but wait for v1.1.
+- `run`, `report`, `baseline`, `compare` working end to end.
+- Parallel runs, each in its own worktree, sandboxed via agentbox where the platform allows it (Linux/WSL2; agentbox does not run on native Windows).
+- Multiple trials per pair with pass-rate reporting.
+- Traces written to SQLite and exported as OpenTelemetry (run, trial and test spans only).
+- Results table in the terminal plus a Markdown report file.
+
+## Explicitly out of scope for v1
+
+- Web dashboard.
+- Local model training or fine-tuning.
+- Hosted service, accounts, or multi-user features.
+- LLM-as-judge scoring (v1 uses test-based scoring only; add later with care).
+- Supporting every agent. Two good profiles beat six weak ones.
+
+## Roadmap after v1
+
+1. Langfuse integration polish and a local trace viewer.
+2. MCP server so an agent can run suites and read results.
+3. More profiles (Claude Code, Codex, Pi / oh-my-pi).
+4. Small dashboard.
+5. Public results page with real benchmark numbers (valuable for the CV).
+
+## Engineering rules
+
+- Keep the core small and well tested. Gauntlet is an eval tool, so it must be trustworthy: unit-test scoring, tampering and regression logic thoroughly.
+- Every run is reproducible: `.gauntlet/runs/<run-id>/run.json` records tool versions, task commits, profile definitions, parallelism, OS and environment; trial logs and diffs sit beside it.
+- Never run untrusted agent output outside a worktree. Degraded modes (`workspace: git-worktree`, `sandbox: none`) are recorded facts, visible in every report, and hard-fail under `--require-sandbox`.
+- Unknown cost or tokens are `null` and display as `n/a`, never `0`, and are excluded from averages.
+- Safety violations are data: recorded per trial and shown beside the pass rate, failing the trial only under `--strict`, because agentbox's denial feed is incomplete.
+- Handle flakiness honestly: report trial counts and intervals, never hide failed, timed-out or `not_run` results.
+- Prefer boring, explicit code over clever abstractions. Small packages, clear interfaces: `Task`, `Profile`, `Runner`, `Scorer`, `Store`, `Reporter`.
+- Document decisions in `docs/decisions/` as short ADRs; language lives in `GLOSSARY.md`.
+
+## First steps for the agent
+
+1. Read this file, then propose a repo layout and the Go module structure before writing code.
+2. Define and validate the task spec schema, with tests.
+3. Implement a single-task, single-profile run in a plain git worktree and score it by running the success command.
+4. Add the agentbox and Antakarsa integrations behind interfaces.
+5. Add trials, parallelism, SQLite storage and the report command.
+6. Add baselines and regression comparison.
+7. Add OpenTelemetry tracing last.
+
+## Naming
+
+Checked on 2026-12-03. The name `gauntlet` stays.
+
+- `github.com/hamzahraihan/gauntlet` exists and is ours. Go module path: `github.com/hamzahraihan/gauntlet`.
+- The unscoped npm name `gauntlet` is taken (2014), as are crates.io and PyPI. Any published TypeScript package must be scoped.
+- GitHub collisions to differentiate against in the repo description: `project-gauntlet/gauntlet` (823★ Rust launcher), `gauntlet-lang/gauntlet`, and `prime-radiant-inc/gauntlet` (LLM QA harness, closest in scope).
