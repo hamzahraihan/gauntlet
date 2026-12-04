@@ -55,6 +55,10 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return cmdBaseline(args[1:], stdout, stderr)
 	case "compare":
 		return cmdCompare(args[1:], stdout, stderr)
+	case "init":
+		return cmdInit(args[1:], stdout, stderr)
+	case "validate":
+		return cmdValidate(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -479,6 +483,8 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `gauntlet runs coding tasks across agent profiles and reports the results.
 
 usage:
+  gauntlet init [--config PATH]
+  gauntlet validate [--config PATH] [--deep] [--offline]
   gauntlet run <suite> [flags]
   gauntlet report [run-id]
   gauntlet baseline set <run-id>
@@ -500,5 +506,6 @@ exit codes:
   run: 0 completed (even with failed trials), 1 harness failure/interrupted, 2 invalid input
   report: 0 ok, 2 unknown run
   compare: 0 fully covered clean, 1 regression, 2 invalid/insufficient/uncovered
+  validate: 0 valid, 1 problems found, 2 unreadable config or suites
 `)
 }

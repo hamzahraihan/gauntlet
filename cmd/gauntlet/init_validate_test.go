@@ -1,0 +1,179 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/hamzahraihan/gauntlet/internal/config"
+)
+
+func write(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func read(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestInitScaffoldsAConfigAndGitignore(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	var out, errOut bytes.Buffer
+	if code := runCLI([]string{"init"}, &out, &errOut); code != 0 {
+		t.Fatalf("init exit = %d, stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "created gauntlet.yaml") {
+		t.Errorf("output = %q", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "suites")); err != nil {
+		t.Errorf("suites/: %v", err)
+	}
+	if !strings.Contains(read(t, ".gitignore"), "/.gauntlet/") {
+		t.Errorf(".gitignore = %q", read(t, ".gitignore"))
+	}
+	if _, err := os.Stat("gauntlet.yaml"); err != nil {
+		t.Fatalf("gauntlet.yaml: %v", err)
+	}
+	if _, err := config.Load("gauntlet.yaml"); err != nil {
+		t.Fatalf("scaffolded config is invalid: %v", err)
+	}
+}
+
+func TestInitKeepsExistingFiles(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	write(t, "gauntlet.yaml", "# hand written\n")
+	write(t, ".gitignore", "node_modules/\n")
+
+	var out, errOut bytes.Buffer
+	if code := runCLI([]string{"init"}, &out, &errOut); code != 0 {
+		t.Fatalf("init exit = %d, stderr = %s", code, errOut.String())
+	}
+	if got := read(t, "gauntlet.yaml"); got != "# hand written\n" {
+		t.Errorf("config was overwritten: %q", got)
+	}
+	if !strings.Contains(out.String(), "kept existing") {
+		t.Errorf("output = %q", out.String())
+	}
+	ignore := read(t, ".gitignore")
+	if !strings.HasPrefix(ignore, "node_modules/\n") || !strings.Contains(ignore, "/.gauntlet/") {
+		t.Errorf(".gitignore = %q", ignore)
+	}
+}
+
+func TestValidateRejectsAProfileThatWidensABudget(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	write(t, "gauntlet.yaml", `schema: 1
+profiles:
+  - name: wide
+    agent: fake
+    command: 'fake {{prompt_file}}'
+    budgets:
+      wall_time: 20m
+`)
+	write(t, "suites/smoke/task.yaml", `schema: 1
+id: task
+repo: `+dir+`
+commit: `+strings.Repeat("a", 40)+`
+prompt: "do it"
+success:
+  command: "exit 1"
+  timeout: 30s
+budgets:
+  wall_time: 10m
+`)
+
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"validate"}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("validate exit = %d, want 1; stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "widens") {
+		t.Errorf("stderr = %q", errOut.String())
+	}
+	if !strings.Contains(out.String(), "1 problem(s)") {
+		t.Errorf("stdout = %q", out.String())
+	}
+}
+
+func TestValidateDeepRejectsAGiveAwayTask(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	repo := filepath.Join(dir, "fixture")
+	write(t, filepath.Join(repo, "main.go"), "package main\n")
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"add", "-A"},
+		{"-c", "user.name=gauntlet", "-c", "user.email=gauntlet@example.com", "commit", "-m", "init"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	commit := strings.TrimSpace(string(mustRun(t, repo, "git", "rev-parse", "HEAD")))
+
+	write(t, "gauntlet.yaml", `schema: 1
+profiles:
+  - name: fake
+    agent: fake
+    command: 'fake {{prompt_file}}'
+`)
+	task := func(id, success string) string {
+		return `schema: 1
+id: ` + id + `
+repo: ` + repo + `
+commit: ` + commit + `
+prompt: "do it"
+success:
+  command: "` + success + `"
+  timeout: 30s
+budgets:
+  wall_time: 1m
+`
+	}
+	write(t, "suites/smoke/give-away.yaml", task("give-away", "exit 0"))
+	write(t, "suites/smoke/real.yaml", task("real", "exit 1"))
+
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"validate", "--deep"}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("validate --deep exit = %d, want 1; stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "give-away: already passes") {
+		t.Errorf("stderr = %q", errOut.String())
+	}
+	if strings.Contains(errOut.String(), "real: already passes") {
+		t.Errorf("real task was misjudged: %q", errOut.String())
+	}
+}
+
+func mustRun(t *testing.T, dir, name string, args ...string) []byte {
+	t.Helper()
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %v: %v\n%s", name, args, err, out)
+	}
+	return out
+}

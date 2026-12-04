@@ -288,7 +288,7 @@ func (req Request) validate() error {
 			return fmt.Errorf("profile %q: %v", p.Name, err)
 		}
 		for _, e := range req.Suite.Entries {
-			if err := tightens(p, e.Task); err != nil {
+			if err := Tightens(p, e.Task); err != nil {
 				return fmt.Errorf("profile %q on %s: %v", p.Name, e.Task.ID, err)
 			}
 		}
@@ -312,8 +312,9 @@ func (req Request) checkProviders(ctx context.Context) error {
 	return nil
 }
 
-// tightens enforces that a profile may shrink a task's budget, never grow it.
-func tightens(p model.Profile, t model.Task) error {
+// Tightens enforces that a profile may shrink a task's budget, never grow it.
+// It is exported so `gauntlet validate` applies the same rule as a run.
+func Tightens(p model.Profile, t model.Task) error {
 	if p.Budgets == nil {
 		return nil
 	}
