@@ -26,6 +26,7 @@ import (
 	"github.com/hamzahraihan/gauntlet/internal/sandbox"
 	"github.com/hamzahraihan/gauntlet/internal/store"
 	"github.com/hamzahraihan/gauntlet/internal/suite"
+	"github.com/hamzahraihan/gauntlet/internal/trace"
 	"github.com/hamzahraihan/gauntlet/internal/workspace"
 )
 
@@ -38,7 +39,16 @@ const (
 )
 
 func main() {
-	os.Exit(runCLI(os.Args[1:], os.Stdout, os.Stderr))
+	shutdown, err := trace.Setup(context.Background(), "dev")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tracing disabled:", err)
+		shutdown = func(context.Context) error { return nil }
+	}
+	code := runCLI(os.Args[1:], os.Stdout, os.Stderr)
+	if err := shutdown(context.Background()); err != nil {
+		fmt.Fprintln(os.Stderr, "tracing shutdown:", err)
+	}
+	os.Exit(code)
 }
 
 func runCLI(args []string, stdout, stderr io.Writer) int {

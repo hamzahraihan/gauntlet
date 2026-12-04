@@ -28,6 +28,9 @@ import (
 	"github.com/hamzahraihan/gauntlet/internal/store"
 	"github.com/hamzahraihan/gauntlet/internal/suite"
 	"github.com/hamzahraihan/gauntlet/internal/workspace"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 )
 
 // ErrInvalid marks a request the caller must fix (exit code 2), as opposed to
@@ -66,6 +69,13 @@ func Execute(ctx context.Context, req Request) (model.RunResult, error) {
 	if err := req.validate(); err != nil {
 		return result, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
+	ctx, span := otel.Tracer("gauntlet/run").Start(ctx, "run")
+	defer span.End()
+	span.SetAttributes(
+		attribute.String("gauntlet.suite", req.Suite.Name),
+		attribute.Int("gauntlet.trials", req.Trials),
+		attribute.Int("gauntlet.parallel", req.Parallel),
+	)
 	// Artifact and cache paths are relative to the caller's cwd, but providers
 	// run git with -C, where a relative path would resolve somewhere else
 	// entirely. Canonicalise once, here, so every downstream path is absolute.
@@ -106,6 +116,7 @@ func Execute(ctx context.Context, req Request) (model.RunResult, error) {
 
 	started := now()
 	runID := newRunID(started)
+	span.SetAttributes(attribute.String("gauntlet.run.id", runID))
 	runDir := filepath.Join(req.ArtifactsRoot, runID)
 	if err := os.MkdirAll(filepath.Join(runDir, "trials"), 0o755); err != nil {
 		return result, err
@@ -252,6 +263,14 @@ func Execute(ctx context.Context, req Request) (model.RunResult, error) {
 	result.Cells = Aggregate(result.Trials)
 	if err := writeArtifacts(runDir, manifest, result); err != nil && execErr == nil {
 		execErr = err
+	}
+	span.SetAttributes(
+		attribute.String("gauntlet.status", string(manifest.Status)),
+		attribute.Int("gauntlet.trials.completed", len(result.Trials)),
+	)
+	if execErr != nil {
+		span.RecordError(execErr)
+		span.SetStatus(codes.Error, execErr.Error())
 	}
 	return result, execErr
 }

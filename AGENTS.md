@@ -52,8 +52,8 @@ Pass rate is passed trials over all trials that ran. Trials that never started a
 - **Core runner and CLI: Go.** Single static binary, simple concurrency, and it avoids adding another Rust build.
 - **Agent invocation: declarative.** A profile is a command template in `gauntlet.yaml`; Go spawns it one-shot and waits for exit. TypeScript stays off the critical path.
 - **MCP server: TypeScript** (official MCP SDK), later. The unscoped npm name is taken, so any published package is scoped.
-- **Storage: SQLite.** Runs, trials, scores, traces and baselines under `.gauntlet/gauntlet.db`.
-- **Tracing: OpenTelemetry.** v1 emits spans for run → trial → success-command execution only; agent-step and tool-call spans wait for a profile with a structured output mode. Viewable in Langfuse over OTLP. No local viewer in v1.
+- **Storage: SQLite.** Runs, trials, scores and baselines under `.gauntlet/gauntlet.db`.
+- **Tracing: OpenTelemetry.** v1 emits spans for run → trial → success-command execution only; agent-step and tool-call spans wait for a profile with a structured output mode. Spans export over OTLP/HTTP when an endpoint is configured and are a no-op otherwise, so local runs and tests stay offline. Viewable in Langfuse; no local viewer or span table in v1 (ADR 0005).
 - **Dashboard: later.** Optional small React app. Not needed for v1.
 
 Constraint: development happens on a modest laptop (16GB RAM, HDD, no strong GPU, WSL2). Keep builds light, avoid heavy toolchains and large dependency trees, and never require a local GPU. Models are called through hosted or free-tier APIs.

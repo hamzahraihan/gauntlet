@@ -20,6 +20,9 @@ import (
 	"github.com/hamzahraihan/gauntlet/internal/sandbox"
 	"github.com/hamzahraihan/gauntlet/internal/scorer"
 	"github.com/hamzahraihan/gauntlet/internal/workspace"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 )
 
 // Input is one trial to attempt. A nil Workspace or Sandbox selects the
@@ -68,6 +71,21 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 		Sandbox:   sb.Kind(),
 	}
 	defer func() { t.Duration = time.Since(start) }()
+
+	ctx, span := otel.Tracer("gauntlet/runner").Start(ctx, "trial")
+	defer func() {
+		span.SetAttributes(
+			attribute.String("gauntlet.task", t.TaskID),
+			attribute.String("gauntlet.profile", t.Profile),
+			attribute.String("gauntlet.outcome", string(t.Outcome)),
+			attribute.Int("gauntlet.diff.files", t.Diff.Files),
+			attribute.Int("gauntlet.violations", len(t.Violations)),
+		)
+		if t.Reason != "" {
+			span.SetAttributes(attribute.String("gauntlet.reason", t.Reason))
+		}
+		span.End()
+	}()
 
 	if err := os.MkdirAll(in.LogDir, 0o755); err != nil {
 		return nil, err
@@ -179,7 +197,7 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 	}
 
 	// 7. The success command is the verdict, also outside the sandbox.
-	successStep, successRes, err := runStep(ctx, "success", in.Task.Success.Command, checkout.Path, in.Task.Success.Timeout, nil, in.LogDir, t)
+	successStep, successRes, err := runSuccess(ctx, in.Task.Success.Command, checkout.Path, in.Task.Success.Timeout, in.LogDir, t)
 	if err != nil {
 		return nil, err
 	}
@@ -203,6 +221,22 @@ func wallBudget(task model.Task, p model.Profile) time.Duration {
 		budget = p.Budgets.WallTime
 	}
 	return budget
+}
+
+func runSuccess(ctx context.Context, command, dir string, timeout time.Duration, logDir string, t *model.Trial) (model.StepRun, proc.Result, error) {
+	ctx, span := otel.Tracer("gauntlet/runner").Start(ctx, "success-command")
+	defer span.End()
+
+	step, res, err := runStep(ctx, "success", command, dir, timeout, nil, logDir, t)
+	span.SetAttributes(
+		attribute.Int("gauntlet.exit_code", res.ExitCode),
+		attribute.Bool("gauntlet.timed_out", res.TimedOut),
+	)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+	}
+	return step, res, err
 }
 
 func runStep(
