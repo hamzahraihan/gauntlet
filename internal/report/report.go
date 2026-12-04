@@ -52,6 +52,9 @@ func writeTextHeader(b *strings.Builder, m model.RunManifest) {
 	fmt.Fprintf(b, "workspace: %s  sandbox: %s\n", kindOrUnknown(string(m.Workspace)), kindOrUnknown(string(m.Sandbox)))
 	fmt.Fprintf(b, "trials:    %d  parallel: %d\n", m.Trials, m.Parallel)
 	fmt.Fprintf(b, "started:   %s\n", formatTime(m.StartedAt))
+	if m.Status != "" && m.Status != model.RunCompleted {
+		fmt.Fprintf(b, "warning:   run is %s; results may be incomplete\n", m.Status)
+	}
 }
 
 func writeMarkdownHeader(b *strings.Builder, m model.RunManifest) {
@@ -61,6 +64,9 @@ func writeMarkdownHeader(b *strings.Builder, m model.RunManifest) {
 	fmt.Fprintf(b, "- workspace: %s  sandbox: %s\n", kindOrUnknown(string(m.Workspace)), kindOrUnknown(string(m.Sandbox)))
 	fmt.Fprintf(b, "- trials: %d  parallel: %d\n", m.Trials, m.Parallel)
 	fmt.Fprintf(b, "- started: %s\n", formatTime(m.StartedAt))
+	if m.Status != "" && m.Status != model.RunCompleted {
+		fmt.Fprintf(b, "\n> warning: run is %s; results may be incomplete\n", m.Status)
+	}
 }
 
 func writeCellTable(b *strings.Builder, res model.RunResult) {

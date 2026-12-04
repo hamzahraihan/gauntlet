@@ -297,3 +297,23 @@ func TestEmptyResultDoesNotPanic(t *testing.T) {
 		t.Errorf("empty Markdown should total zero\n---\n%s", md)
 	}
 }
+func TestIncompleteRunIsFlagged(t *testing.T) {
+	res := sampleResult()
+	res.Manifest.Status = model.RunIncomplete
+
+	out, err := Render(res)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if !strings.Contains(out, "run is incomplete; results may be incomplete") {
+		t.Errorf("Render should flag an incomplete run\n---\n%s", out)
+	}
+
+	md, err := Markdown(res)
+	if err != nil {
+		t.Fatalf("Markdown: %v", err)
+	}
+	if !strings.Contains(md, "warning: run is incomplete") {
+		t.Errorf("Markdown should flag an incomplete run\n---\n%s", md)
+	}
+}

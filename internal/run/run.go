@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -383,7 +384,7 @@ func (req Request) manifest(id string, started time.Time) model.RunManifest {
 		ConfigHash:      req.ConfigHash,
 	}
 	for _, e := range req.Suite.Entries {
-		m.Tasks = append(m.Tasks, model.TaskRef{ID: e.Task.ID, Repo: e.Task.Repo, Commit: e.Task.Commit, SpecHash: e.SpecHash})
+		m.Tasks = append(m.Tasks, model.TaskRef{ID: e.Task.ID, Repo: redactRepo(e.Task.Repo), Commit: e.Task.Commit, SpecHash: e.SpecHash})
 	}
 	for _, p := range req.Profiles {
 		ref := model.ProfileRef{Name: p.Name, Agent: p.Agent, Command: p.Command}
@@ -466,4 +467,16 @@ var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 func safe(s string) string {
 	return unsafeName.ReplaceAllString(s, "_")
+}
+
+// redactRepo strips credentials before a repository URL reaches the run
+// manifest or the database. Task specs may legitimately use authenticated
+// clone URLs; the score record must not preserve their secrets.
+func redactRepo(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = nil
+	return u.String()
 }
