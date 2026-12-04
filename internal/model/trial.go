@@ -33,13 +33,16 @@ type StepRun struct {
 
 // Trial is one attempt by one profile at one task.
 type Trial struct {
-	TaskID   string
-	Profile  string
-	Outcome  Outcome
-	Reason   string // human-readable explanation for non-passed outcomes
-	Duration time.Duration
-	Diff     Diff
-	Tampered []string
-	Steps    []StepRun
-	Prompt   string // path to the prompt file handed to the agent
+	TaskID     string
+	Profile    string
+	Outcome    Outcome
+	Reason     string // human-readable explanation for non-passed outcomes
+	Duration   time.Duration
+	Diff       Diff
+	Tampered   []string
+	Steps      []StepRun
+	Prompt     string // path to the prompt file handed to the agent
+	Workspace  WorkspaceKind
+	Sandbox    SandboxKind
+	Violations []Violation
 }
