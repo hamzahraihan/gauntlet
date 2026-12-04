@@ -62,8 +62,9 @@ type Report struct {
 	// Warnings explains why cells are incomparable or why the comparison is
 	// weaker than it looks: provider, version, config, commit or spec drift.
 	Warnings []string
-	// ExitCode is 1 when anything regressed, else 2 when a cell could not be
-	// judged (insufficient trials or incomparable inputs), else 0.
+	// ExitCode is 1 when anything regressed, else 2 when the comparison is not
+	// authoritative: a cell could not be judged, had no baseline, or did not
+	// run in this run. Only a fully covered comparison exits 0.
 	ExitCode int
 }
 
@@ -149,7 +150,7 @@ func Compare(current, baseline model.RunResult) (Report, error) {
 	switch {
 	case rep.Regressions > 0:
 		rep.ExitCode = 1
-	case rep.Insufficient > 0 || rep.Incomparable > 0:
+	case rep.Insufficient > 0 || rep.Incomparable > 0 || rep.NoBaseline > 0 || rep.NotRun > 0:
 		rep.ExitCode = 2
 	default:
 		rep.ExitCode = 0

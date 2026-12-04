@@ -1,5 +1,6 @@
-// Package store persists runs, trials and their artifacts metadata in SQLite.
-// Aggregates are computed from rows, not stored: one source of truth.
+// Package store persists runs, trials and baselines in SQLite. Run aggregates
+// are computed from rows; a baseline is the deliberate exception, frozen as a
+// cell snapshot so old comparisons keep their original meaning.
 package store
 
 import (

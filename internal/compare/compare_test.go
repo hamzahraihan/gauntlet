@@ -141,8 +141,8 @@ func TestMissingCellsAreNamedNotCountedAsRegressions(t *testing.T) {
 	if verdicts["t1"] != NotRun || verdicts["t2"] != NoBaseline {
 		t.Fatalf("verdicts = %v", verdicts)
 	}
-	if rep.Regressions != 0 || rep.ExitCode != 0 {
-		t.Errorf("regressions = %d, exit = %d", rep.Regressions, rep.ExitCode)
+	if rep.Regressions != 0 || rep.ExitCode != 2 {
+		t.Errorf("regressions = %d, exit = %d; uncovered cells must not exit clean", rep.Regressions, rep.ExitCode)
 	}
 }
 
@@ -212,19 +212,42 @@ func TestRenderNamesEveryVerdict(t *testing.T) {
 			{TaskID: "t1", Profile: "p1", Baseline: cell("t1", "p1", 3, 3), Current: cell("t1", "p1", 2, 3), HasBaseline: true, HasCurrent: true, Delta: -1, Verdict: Regressed},
 			{TaskID: "t2", Profile: "p1", Baseline: cell("t2", "p1", 2, 2), Current: cell("t2", "p1", 2, 2), HasBaseline: true, HasCurrent: true, Delta: 0, Verdict: Insufficient},
 			{TaskID: "t3", Profile: "p1", HasBaseline: false, HasCurrent: true, Current: cell("t3", "p1", 3, 3), Verdict: NoBaseline},
+			{TaskID: "t4", Profile: "p1", Baseline: cell("t4", "p1", 3, 3), Current: cell("t4", "p1", 2, 3), HasBaseline: true, HasCurrent: true, Verdict: Incomparable},
 		},
 		Regressions:  1,
 		Insufficient: 1,
 		NoBaseline:   1,
+		Incomparable: 1,
 		ExitCode:     1,
 	}
 	out, err := Render(rep)
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
-	for _, want := range []string{"baseline: base", "current:  cur", "warning:  sandbox changed", "regressed", "insufficient", "no-baseline", "3 cell(s): 1 regressed", "NOT_RUN"} {
+	for _, want := range []string{"baseline: base", "current:  cur", "warning:  sandbox changed", "regressed", "insufficient", "no-baseline", "incomparable", "4 cell(s): 1 regressed", "NOT_RUN"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("Render output missing %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "+0.0") {
+		t.Errorf("Render printed a fake zero delta for an unjudged cell:\n%s", out)
+	}
+}
+
+func TestWarningOnlyDriftStaysClean(t *testing.T) {
+	cur := run("cur", "smoke", cell("t1", "p1", 3, 3))
+	cur.Manifest.ConfigHash = "bbb"
+	base := run("base", "smoke", cell("t1", "p1", 3, 3))
+	base.Manifest.ConfigHash = "aaa"
+
+	rep, err := Compare(cur, base)
+	if err != nil {
+		t.Fatalf("Compare: %v", err)
+	}
+	if rep.Cells[0].Verdict != Clean || rep.ExitCode != 0 {
+		t.Fatalf("verdict = %s, exit = %d; warning-only drift must not change the verdict", rep.Cells[0].Verdict, rep.ExitCode)
+	}
+	if len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "config changed") {
+		t.Fatalf("Warnings = %v", rep.Warnings)
 	}
 }

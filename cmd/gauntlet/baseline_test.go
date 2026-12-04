@@ -146,6 +146,58 @@ func TestCompareRejectsAnIncompleteCurrentRun(t *testing.T) {
 	}
 }
 
+func TestCompareUsesTheStoredSnapshotOverLiveRows(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	path := filepath.Join(dir, ".gauntlet", "gauntlet.db")
+	baseID := "20260101T000000-111111"
+	curID := "20260102T000000-222222"
+	seedRun(t, path, baseID, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), 3, 0)
+	seedRun(t, path, curID, time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), 3, 0)
+
+	var out, errOut bytes.Buffer
+	if code := runCLI([]string{"baseline", "set", baseID}, &out, &errOut); code != 0 {
+		t.Fatalf("baseline set exit = %d, stderr = %s", code, errOut.String())
+	}
+
+	// Freeze a forged snapshot: live rows still say 3/3. A snapshot that wins
+	// must make the comparison "improved", not "clean".
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	if err := st.SetBaseline(context.Background(), "smoke", baseID, []model.CellScore{{
+		TaskID: "t1", Profile: "p1", Ran: 3, Passed: 1, PassRate: 1.0 / 3.0,
+	}}, time.Now().UTC()); err != nil {
+		t.Fatalf("SetBaseline: %v", err)
+	}
+	st.Close()
+
+	out.Reset()
+	errOut.Reset()
+	if code := runCLI([]string{"compare", curID}, &out, &errOut); code != 0 {
+		t.Fatalf("compare exit = %d, stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "improved") {
+		t.Errorf("compare did not use the stored snapshot:\n%s", out.String())
+	}
+}
+
+func TestBaselineRejectsARunWithNoCells(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	path := filepath.Join(dir, ".gauntlet", "gauntlet.db")
+	seedRun(t, path, "20260101T000000-333333", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), 0, 0)
+
+	var out, errOut bytes.Buffer
+	if code := runCLI([]string{"baseline", "set", "20260101T000000-333333"}, &out, &errOut); code != 2 {
+		t.Fatalf("baseline set exit = %d, want 2; stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "no cells") {
+		t.Errorf("stderr = %q", errOut.String())
+	}
+}
+
 func TestBaselineRejectsAnUnfinishedRun(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)

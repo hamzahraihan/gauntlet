@@ -40,7 +40,8 @@ Never collapse these into one `unsandboxed` flag: a real worktree with no confin
 - **Suite**: a named set of tasks, discovered from `suites/<suite>/*.yaml`.
 - **Score**: the recorded facts of a trial — outcome, wall time, tokens and cost where the agent reports them (nullable, never estimated), diff size, and safety violations.
 - **Baseline**: a stored run's cells; one baseline per suite.
-- **Regression**: a cell whose pass rate dropped by at least one trial against the baseline.
+- **Regression**: a cell whose pass rate dropped by at least one trial at the
+  current run's trial count, against the baseline.
 
 Pass is not just exit 0: a trial passes when the success command exits successfully **and** no protected path changed relative to the starting commit. A protected-path change marks the trial `tampered`, and a tampered trial never passes.
 

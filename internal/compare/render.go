@@ -73,7 +73,14 @@ func formatDelta(c Cell) string {
 	if !c.HasBaseline || !c.HasCurrent {
 		return "-"
 	}
-	return fmt.Sprintf("%+.1f", c.Delta)
+	switch c.Verdict {
+	case Clean, Regressed, Improved:
+		return fmt.Sprintf("%+.1f", c.Delta)
+	default:
+		// An unjudged cell has no delta: printing +0.0 would read as "no
+		// change" on a cell that was never compared.
+		return "-"
+	}
 }
 
 func pct(f float64) int {

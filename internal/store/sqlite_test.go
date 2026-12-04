@@ -319,6 +319,35 @@ func TestLatestSkipsRunning(t *testing.T) {
 	}
 }
 
+func TestLatestOrdersSubsecondStartTimes(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	second := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+
+	early := testManifest("run-early", second)
+	if err := s.CreateRun(ctx, early); err != nil {
+		t.Fatalf("CreateRun early: %v", err)
+	}
+	if err := s.FinishRun(ctx, early.ID, model.RunCompleted, second.Add(time.Minute)); err != nil {
+		t.Fatalf("FinishRun early: %v", err)
+	}
+	late := testManifest("run-late", second.Add(500*time.Millisecond))
+	if err := s.CreateRun(ctx, late); err != nil {
+		t.Fatalf("CreateRun late: %v", err)
+	}
+	if err := s.FinishRun(ctx, late.ID, model.RunCompleted, second.Add(time.Minute)); err != nil {
+		t.Fatalf("FinishRun late: %v", err)
+	}
+
+	got, err := s.Latest(ctx)
+	if err != nil {
+		t.Fatalf("Latest: %v", err)
+	}
+	if got != late.ID {
+		t.Errorf("Latest = %q, want %q: subsecond start times must order chronologically", got, late.ID)
+	}
+}
+
 func TestListOrdersByStartedAt(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()

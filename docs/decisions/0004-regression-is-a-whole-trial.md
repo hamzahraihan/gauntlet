@@ -34,14 +34,17 @@ A cell is `incomparable` when its task's commit or spec hash differs between the
 runs: that is a different task, not a trend. Cells missing from the baseline are
 `no-baseline`, baseline cells absent from the current run are
 `not-run-in-this-run`, and either side under three ran trials is `insufficient`.
-None of those is a regression.
+None of those is a regression, but none of them is clean either.
 
-Exit codes: 1 if anything regressed (outranks everything), else 2 if a cell
-could not be judged (insufficient or incomparable), else 0. Structural drift
+Exit codes: 1 if anything regressed (outranks everything), else 2 if the
+comparison is not fully covered — any insufficient, incomparable, no-baseline or
+not-run-in-this-run cell — else 0. A new task with no baseline therefore fails
+the gate until the baseline is refreshed; that is deliberate, because otherwise
+CI could not distinguish "everything held" from "nothing was compared". Drift
 that does not make a cell meaningless — workspace, sandbox, gauntlet version,
-config hash, profile command, task prompt — is printed as a warning, not
-counted. Invalid input (unknown run, suite mismatch, missing baseline, a run
-that is not completed, the current run being its own baseline) exits 2.
+config hash, profile command — is printed as a warning, not counted. Invalid
+input (unknown run, suite mismatch, missing baseline, a run that is not
+completed, the current run being its own baseline) exits 2.
 
 ## Considered options
 
@@ -54,18 +57,19 @@ that is not completed, the current run being its own baseline) exits 2.
 - **Reference the baseline's live rows instead of snapshotting cells.** Keeps
   one source of truth, but a baseline then depends on rows surviving and on
   aggregation staying bit-for-bit identical. The snapshot is cheap and freezes
-  the meaning; `--baseline <run-id>` still recomputes from live rows and says so.
+  the meaning; `--baseline <run-id>` prefers that run's snapshot when it is the
+  stored baseline, and otherwise recomputes from live rows and says so.
 
 ## Consequences
 
 - Unequal trial counts are comparable: the baseline rate is scaled to the
   current run's N, so "one lost trial" means the same thing at N=3 and N=9.
 - Float rounding bugs cannot hide a whole-trial drop; 15/22 → 14/22 is caught.
-- A clean comparison of small cells exits 0 while still printing both intervals
-  and not_run counts; insufficient or incomparable cells exit 2 so CI cannot
-  call them clean.
-- `baseline set` refuses a run with any cell under three ran trials: such a
-  baseline would make every later comparison exit 2.
+- A fully covered clean comparison exits 0 while still printing both intervals
+  and not_run counts; insufficient, incomparable or uncovered cells exit 2 so CI
+  cannot call them clean.
+- `baseline set` refuses a run with no cells or with any cell under three ran
+  trials: such a baseline would make every later comparison exit 2.
 - The baselines table has a foreign key to runs with the default restrict
   behaviour. A future prune command must refuse to delete a baseline run or
   invalidate the baseline explicitly.

@@ -292,6 +292,10 @@ func cmdBaseline(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	cells := run.Aggregate(res.Trials)
+	if len(cells) == 0 {
+		fmt.Fprintf(stderr, "baseline: run %s has no cells; a baseline needs at least one task/profile with trials\n", runID)
+		return 2
+	}
 	var weak []string
 	for _, c := range cells {
 		if c.Ran < compare.MinTrials {
@@ -356,20 +360,32 @@ func cmdCompare(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	stored, storedErr := st.Baseline(ctx, current.Manifest.Suite)
+	if storedErr != nil && !errors.Is(storedErr, store.ErrNoBaseline) {
+		fmt.Fprintf(stderr, "compare: %v\n", storedErr)
+		return 1
+	}
+
 	var baseCells []model.CellScore
 	baseID := *baselineID
-	if baseID == "" {
-		stored, err := st.Baseline(ctx, current.Manifest.Suite)
-		if errors.Is(err, store.ErrNoBaseline) {
+	switch {
+	case baseID == "":
+		if errors.Is(storedErr, store.ErrNoBaseline) {
 			fmt.Fprintf(stderr, "compare: no baseline for suite %q; record one with `gauntlet baseline set <run-id>`\n", current.Manifest.Suite)
 			return 2
 		}
-		if err != nil {
-			fmt.Fprintf(stderr, "compare: %v\n", err)
-			return 1
+		if len(stored.Cells) == 0 {
+			fmt.Fprintf(stderr, "compare: stored baseline %s has no cells; re-record it with `gauntlet baseline set %s`\n", stored.RunID, stored.RunID)
+			return 2
 		}
 		baseID = stored.RunID
 		baseCells = stored.Cells
+	case storedErr == nil && stored.RunID == baseID && len(stored.Cells) > 0:
+		// The explicit id names the stored baseline: its snapshot is already
+		// the frozen aggregation, so use it rather than recomputing.
+		baseCells = stored.Cells
+	default:
+		fmt.Fprintf(stdout, "note: recomputed baseline cells from live rows for %s; `gauntlet baseline set %s` freezes them\n", baseID, baseID)
 	}
 	if baseID == currentID {
 		fmt.Fprintf(stderr, "compare: run %s is the baseline; nothing to compare\n", currentID)
@@ -396,7 +412,7 @@ func cmdCompare(args []string, stdout, stderr io.Writer) int {
 
 	rep, err := compare.Compare(current, baseline)
 	if err != nil {
-		fmt.Fprintf(stderr, "compare: %v\n", err)
+		fmt.Fprintln(stderr, err)
 		return 2
 	}
 	out, err := compare.Render(rep)
@@ -483,5 +499,6 @@ run flags:
 exit codes:
   run: 0 completed (even with failed trials), 1 harness failure/interrupted, 2 invalid input
   report: 0 ok, 2 unknown run
+  compare: 0 fully covered clean, 1 regression, 2 invalid/insufficient/uncovered
 `)
 }

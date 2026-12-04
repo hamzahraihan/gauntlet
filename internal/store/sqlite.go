@@ -275,6 +275,11 @@ func (s *sqliteStore) SetBaseline(ctx context.Context, suite, runID string, cell
 	if suite == "" || runID == "" {
 		return errors.New("store: baseline suite and run id are required")
 	}
+	if cells == nil {
+		// Marshal an empty snapshot as [], never null: a JSON null decodes to a
+		// nil slice and would look like a baseline that lost its cells.
+		cells = []model.CellScore{}
+	}
 	snapshot, err := json.Marshal(cells)
 	if err != nil {
 		return fmt.Errorf("store: marshal baseline cells for %q: %w", suite, err)
@@ -327,7 +332,7 @@ func (s *sqliteStore) Latest(ctx context.Context) (string, error) {
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id FROM runs
 		WHERE status <> ?
-		ORDER BY started_at DESC, rowid DESC
+		ORDER BY julianday(started_at) DESC, rowid DESC
 		LIMIT 1`, string(model.RunRunning),
 	).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -341,7 +346,7 @@ func (s *sqliteStore) Latest(ctx context.Context) (string, error) {
 
 // List returns every run id ordered oldest to newest.
 func (s *sqliteStore) List(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM runs ORDER BY started_at, rowid`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM runs ORDER BY julianday(started_at), rowid`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list runs: %w", err)
 	}
@@ -365,8 +370,9 @@ func (s *sqliteStore) Close() error {
 	return s.db.Close()
 }
 
-// formatTime stores instants in one canonical form: UTC, RFC3339 with
-// nanoseconds. TEXT ordering is then chronological.
+// formatTime stores instants in one canonical form: UTC, RFC3339 with a
+// fixed-width nanosecond fraction, so TEXT ordering is chronological even for
+// timestamps whose fraction has trailing zeros.
 func formatTime(t time.Time) string {
-	return t.UTC().Format(time.RFC3339Nano)
+	return t.UTC().Format("2006-01-02T15:04:05.000000000Z")
 }
