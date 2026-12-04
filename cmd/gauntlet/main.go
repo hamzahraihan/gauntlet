@@ -16,7 +16,9 @@ import (
 	"runtime/debug"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/hamzahraihan/gauntlet/internal/compare"
 	"github.com/hamzahraihan/gauntlet/internal/config"
 	"github.com/hamzahraihan/gauntlet/internal/model"
 	"github.com/hamzahraihan/gauntlet/internal/report"
@@ -49,6 +51,10 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return cmdRun(args[1:], stdout, stderr)
 	case "report":
 		return cmdReport(args[1:], stdout, stderr)
+	case "baseline":
+		return cmdBaseline(args[1:], stdout, stderr)
+	case "compare":
+		return cmdCompare(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -254,6 +260,165 @@ func cmdReport(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func cmdBaseline(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 2 || args[0] != "set" {
+		fmt.Fprintln(stderr, "usage: gauntlet baseline set <run-id>")
+		return 2
+	}
+	runID := args[1]
+	st, err := store.Open(dbPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "store: %v\n", err)
+		return 1
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	res, err := st.Load(ctx, runID)
+	if errors.Is(err, store.ErrRunNotFound) {
+		fmt.Fprintf(stderr, "baseline: run %q not found\n", runID)
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "baseline: %v\n", err)
+		return 1
+	}
+	if res.Manifest.Status != model.RunCompleted {
+		fmt.Fprintf(stderr, "baseline: run %s is %s; only completed runs can be a baseline\n", runID, res.Manifest.Status)
+		return 2
+	}
+	if res.Manifest.Suite == "" {
+		fmt.Fprintf(stderr, "baseline: run %s has no suite\n", runID)
+		return 2
+	}
+	cells := run.Aggregate(res.Trials)
+	var weak []string
+	for _, c := range cells {
+		if c.Ran < compare.MinTrials {
+			weak = append(weak, fmt.Sprintf("%s/%s (N=%d)", c.TaskID, c.Profile, c.Ran))
+		}
+	}
+	if len(weak) > 0 {
+		fmt.Fprintf(stderr, "baseline: run %s is too thin to baseline: %s; need at least %d trials per cell\n",
+			runID, strings.Join(weak, ", "), compare.MinTrials)
+		return 2
+	}
+
+	var replaced string
+	if prev, err := st.Baseline(ctx, res.Manifest.Suite); err == nil {
+		replaced = prev.RunID
+	} else if !errors.Is(err, store.ErrNoBaseline) {
+		fmt.Fprintf(stderr, "baseline: %v\n", err)
+		return 1
+	}
+	if err := st.SetBaseline(ctx, res.Manifest.Suite, runID, cells, time.Now().UTC()); err != nil {
+		fmt.Fprintf(stderr, "baseline: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "baseline: %s = %s\n", res.Manifest.Suite, runID)
+	if replaced != "" && replaced != runID {
+		fmt.Fprintf(stdout, "replaced: %s\n", replaced)
+	}
+	return 0
+}
+
+func cmdCompare(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("compare", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	baselineID := fs.String("baseline", "", "baseline run id (default: stored baseline for the suite)")
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "usage: gauntlet compare <run-id> [--baseline <run-id>]")
+		return 2
+	}
+	currentID := fs.Arg(0)
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "store: %v\n", err)
+		return 1
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	current, err := loadRun(ctx, st, currentID, "compare: current run")
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	if current.Manifest.Status != model.RunCompleted {
+		fmt.Fprintf(stderr, "compare: run %s is %s; only completed runs can be compared\n", currentID, current.Manifest.Status)
+		return 2
+	}
+
+	var baseCells []model.CellScore
+	baseID := *baselineID
+	if baseID == "" {
+		stored, err := st.Baseline(ctx, current.Manifest.Suite)
+		if errors.Is(err, store.ErrNoBaseline) {
+			fmt.Fprintf(stderr, "compare: no baseline for suite %q; record one with `gauntlet baseline set <run-id>`\n", current.Manifest.Suite)
+			return 2
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "compare: %v\n", err)
+			return 1
+		}
+		baseID = stored.RunID
+		baseCells = stored.Cells
+	}
+	if baseID == currentID {
+		fmt.Fprintf(stderr, "compare: run %s is the baseline; nothing to compare\n", currentID)
+		return 2
+	}
+	baseline, err := loadRun(ctx, st, baseID, "compare: baseline run")
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	if baseline.Manifest.Status != model.RunCompleted {
+		fmt.Fprintf(stderr, "compare: baseline run %s is %s; only completed runs can be a baseline\n", baseID, baseline.Manifest.Status)
+		return 2
+	}
+
+	current.Cells = run.Aggregate(current.Trials)
+	if baseCells != nil {
+		// The stored snapshot is authoritative: it freezes the aggregation
+		// that produced the baseline.
+		baseline.Cells = baseCells
+	} else {
+		baseline.Cells = run.Aggregate(baseline.Trials)
+	}
+
+	rep, err := compare.Compare(current, baseline)
+	if err != nil {
+		fmt.Fprintf(stderr, "compare: %v\n", err)
+		return 2
+	}
+	out, err := compare.Render(rep)
+	if err != nil {
+		fmt.Fprintf(stderr, "compare: %v\n", err)
+		return 1
+	}
+	fmt.Fprint(stdout, out)
+	return rep.ExitCode
+}
+
+func loadRun(ctx context.Context, st store.Store, id, label string) (model.RunResult, error) {
+	res, err := st.Load(ctx, id)
+	if errors.Is(err, store.ErrRunNotFound) {
+		return model.RunResult{}, fmt.Errorf("%s %q not found", label, id)
+	}
+	if err != nil {
+		return model.RunResult{}, fmt.Errorf("%s: %w", label, err)
+	}
+	return res, nil
+}
+
 func selectProfiles(all []model.Profile, names string) ([]model.Profile, error) {
 	if strings.TrimSpace(names) == "" {
 		out := append([]model.Profile(nil), all...)
@@ -300,6 +465,11 @@ func usage(w io.Writer) {
 usage:
   gauntlet run <suite> [flags]
   gauntlet report [run-id]
+  gauntlet baseline set <run-id>
+  gauntlet compare <run-id> [--baseline <run-id>]
+
+compare flags:
+  --baseline RUN_ID     baseline run (default: stored baseline for the suite)
 
 run flags:
   --config PATH         config file (default gauntlet.yaml)

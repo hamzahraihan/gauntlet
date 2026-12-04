@@ -100,7 +100,7 @@ gauntlet validate [--deep]                 # check task specs; --deep rejects gi
 gauntlet run <suite> --profiles a,b --trials 3 [--parallel 2] [--require-sandbox] [--offline]
 gauntlet report [run-id]                   # table: pass rate (N, interval), cost, time, violations
 gauntlet baseline set <run-id>             # one baseline per suite
-gauntlet compare <run-id> --baseline       # 0 clean, 1 regression, 2 invalid/insufficient input
+gauntlet compare <run-id> [--baseline <run-id>]  # 0 clean, 1 regression, 2 invalid/insufficient input
 gauntlet serve-mcp                         # later: MCP server exposing run/report tools
 ```
 

@@ -404,3 +404,57 @@ func TestConcurrentSaveTrial(t *testing.T) {
 func f64(v float64) *float64 { return &v }
 
 func intPtr(v int) *int { return &v }
+
+func TestBaselineSetGetAndReplace(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+
+	if _, err := st.Baseline(ctx, "smoke"); !errors.Is(err, ErrNoBaseline) {
+		t.Fatalf("Baseline before set = %v, want ErrNoBaseline", err)
+	}
+
+	first := testManifest("20260101T000000-aaaaaa", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	second := testManifest("20260102T000000-bbbbbb", time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
+	for _, m := range []model.RunManifest{first, second} {
+		if err := st.CreateRun(ctx, m); err != nil {
+			t.Fatalf("CreateRun(%s): %v", m.ID, err)
+		}
+	}
+
+	cells := []model.CellScore{{TaskID: "t1", Profile: "p1", Passed: 2, Ran: 3, PassRate: 2.0 / 3.0}}
+	at := time.Date(2026, 1, 3, 4, 5, 6, 0, time.UTC)
+	if err := st.SetBaseline(ctx, "smoke", first.ID, cells, at); err != nil {
+		t.Fatalf("SetBaseline: %v", err)
+	}
+	got, err := st.Baseline(ctx, "smoke")
+	if err != nil {
+		t.Fatalf("Baseline: %v", err)
+	}
+	if got.RunID != first.ID || !got.At.Equal(at) {
+		t.Errorf("Baseline = %s at %s, want %s at %s", got.RunID, got.At, first.ID, at)
+	}
+	if len(got.Cells) != 1 || got.Cells[0].Passed != 2 || got.Cells[0].Ran != 3 {
+		t.Errorf("Baseline cells = %+v", got.Cells)
+	}
+
+	if err := st.SetBaseline(ctx, "smoke", second.ID, []model.CellScore{{TaskID: "t1", Profile: "p1", Passed: 3, Ran: 3}}, at.Add(time.Hour)); err != nil {
+		t.Fatalf("SetBaseline replace: %v", err)
+	}
+	got, err = st.Baseline(ctx, "smoke")
+	if err != nil {
+		t.Fatalf("Baseline after replace: %v", err)
+	}
+	if got.RunID != second.ID {
+		t.Errorf("Baseline after replace = %s, want %s", got.RunID, second.ID)
+	}
+	if len(got.Cells) != 1 || got.Cells[0].Passed != 3 {
+		t.Errorf("snapshot did not replace: %+v", got.Cells)
+	}
+}
+
+func TestBaselineRejectsUnknownRun(t *testing.T) {
+	st := newTestStore(t)
+	if err := st.SetBaseline(context.Background(), "smoke", "missing", nil, time.Now()); err == nil {
+		t.Fatal("SetBaseline accepted a run that does not exist")
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/hamzahraihan/gauntlet/internal/model"
@@ -44,6 +45,17 @@ CREATE TABLE IF NOT EXISTS trials (
 	reason       TEXT NOT NULL,
 	detail_json  TEXT NOT NULL,
 	PRIMARY KEY (run_id, task_id, profile, trial_index)
+)`
+
+	// One row per suite: setting a baseline replaces the previous one. Cells
+	// are snapshotted so an old baseline is not reinterpreted by later
+	// aggregation changes.
+	createBaselines = `
+CREATE TABLE IF NOT EXISTS baselines (
+	suite      TEXT PRIMARY KEY,
+	run_id     TEXT NOT NULL REFERENCES runs(id),
+	created_at TEXT NOT NULL,
+	cells_json TEXT NOT NULL DEFAULT '[]'
 )`
 )
 
@@ -83,11 +95,18 @@ func Open(path string) (Store, error) {
 			return nil, fmt.Errorf("store: %s: %w", pragma, err)
 		}
 	}
-	for _, stmt := range []string{createRuns, createTrials} {
+	for _, stmt := range []string{createRuns, createTrials, createBaselines} {
 		if _, err := db.Exec(stmt); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("store: create schema: %w", err)
 		}
+	}
+	// Databases created before baselines carried a cell snapshot need the
+	// column added; CREATE TABLE IF NOT EXISTS does not alter an old table.
+	if _, err := db.Exec(`ALTER TABLE baselines ADD COLUMN cells_json TEXT NOT NULL DEFAULT '[]'`); err != nil &&
+		!strings.Contains(err.Error(), "duplicate column name") {
+		db.Close()
+		return nil, fmt.Errorf("store: migrate baselines: %w", err)
 	}
 
 	return &sqliteStore{db: db}, nil
@@ -247,6 +266,58 @@ func (s *sqliteStore) Load(ctx context.Context, runID string) (model.RunResult, 
 	}
 
 	return model.RunResult{Manifest: manifest, Trials: trials}, nil
+}
+
+// SetBaseline makes runID its cells the one baseline for suite, replacing any
+// previous baseline. Callers decide whether a run is eligible; the store keeps
+// the row honest by requiring the run to exist.
+func (s *sqliteStore) SetBaseline(ctx context.Context, suite, runID string, cells []model.CellScore, at time.Time) error {
+	if suite == "" || runID == "" {
+		return errors.New("store: baseline suite and run id are required")
+	}
+	snapshot, err := json.Marshal(cells)
+	if err != nil {
+		return fmt.Errorf("store: marshal baseline cells for %q: %w", suite, err)
+	}
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO baselines (suite, run_id, created_at, cells_json)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT (suite) DO UPDATE SET
+			run_id     = excluded.run_id,
+			created_at = excluded.created_at,
+			cells_json = excluded.cells_json`,
+		suite, runID, formatTime(at), string(snapshot),
+	); err != nil {
+		return fmt.Errorf("store: set baseline for %q: %w", suite, err)
+	}
+	return nil
+}
+
+// Baseline returns the stored baseline for suite.
+func (s *sqliteStore) Baseline(ctx context.Context, suite string) (Baseline, error) {
+	var (
+		runID     string
+		createdAt string
+		cellsJSON string
+	)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT run_id, created_at, cells_json FROM baselines WHERE suite = ?`, suite,
+	).Scan(&runID, &createdAt, &cellsJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Baseline{}, ErrNoBaseline
+	}
+	if err != nil {
+		return Baseline{}, fmt.Errorf("store: baseline for %q: %w", suite, err)
+	}
+	at, err := time.Parse(time.RFC3339Nano, createdAt)
+	if err != nil {
+		return Baseline{}, fmt.Errorf("store: decode baseline for %q: %w", suite, err)
+	}
+	var cells []model.CellScore
+	if err := json.Unmarshal([]byte(cellsJSON), &cells); err != nil {
+		return Baseline{}, fmt.Errorf("store: decode baseline cells for %q: %w", suite, err)
+	}
+	return Baseline{RunID: runID, Cells: cells, At: at.UTC()}, nil
 }
 
 // Latest returns the newest run that is not still marked running, so a crashed

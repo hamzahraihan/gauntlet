@@ -11,10 +11,30 @@ import (
 )
 
 var ErrRunNotFound = errors.New("store: run not found")
+var ErrNoBaseline = errors.New("store: no baseline for suite")
+
+// Baseline is a frozen snapshot of the cells chosen as the reference. Cells
+// are stored, not recomputed: a later change to aggregation must not silently
+// reinterpret an old baseline.
+type Baseline struct {
+	RunID string
+	Cells []model.CellScore
+	At    time.Time
+}
+
+// BaselineStore is the small dependency compare needs; the run scheduler does
+// not have to implement or care about baselines.
+type BaselineStore interface {
+	// SetBaseline records runID and its cells as the one baseline for suite.
+	SetBaseline(ctx context.Context, suite, runID string, cells []model.CellScore, at time.Time) error
+	// Baseline returns the stored baseline for suite, or ErrNoBaseline.
+	Baseline(ctx context.Context, suite string) (Baseline, error)
+}
 
 // Store is the persistence boundary. Implementations must be safe for the
 // single-writer pattern the runner uses: one SaveTrial at a time.
 type Store interface {
+	BaselineStore
 	CreateRun(ctx context.Context, m model.RunManifest) error
 	SaveTrial(ctx context.Context, runID string, index int, t model.Trial) error
 	FinishRun(ctx context.Context, runID string, status model.RunStatus, finished time.Time) error
