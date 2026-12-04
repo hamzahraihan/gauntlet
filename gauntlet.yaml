@@ -1,0 +1,16 @@
+schema: 1
+
+defaults:
+  trials: 3
+  parallel: 2
+
+# Both profiles invoke OpenCode; they differ only in the model, which is exactly
+# the question this run answers. --auto is required for non-interactive runs;
+# --file attaches the task prompt that gauntlet wrote outside the checkout.
+profiles:
+  - name: deepseek-flash
+    agent: opencode
+    command: 'opencode run --model opencode/deepseek-v4.1-flash-free --auto --file "{{prompt_file}}" "Complete the task in the attached file. Work in the current repository."'
+  - name: flint
+    agent: opencode
+    command: 'opencode run --model opencode/flint-40b-free --auto --file "{{prompt_file}}" "Complete the task in the attached file. Work in the current repository."'

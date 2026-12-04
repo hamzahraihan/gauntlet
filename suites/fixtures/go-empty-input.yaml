@@ -1,0 +1,13 @@
+schema: 1
+id: go-empty-input
+repo: https://github.com/hamzahraihan/gauntlet-fixtures
+commit: 0d85c7e16f0f912a2b5597ec2bad65ca998c2ff5
+prompt: "Fix parser.Tokens: an empty string must return no tokens, not one empty token. Do not edit tests. Stop when go test ./parser passes."
+success:
+  command: "go test ./parser"
+  timeout: 180s
+protected:
+  - "**/*_test.go"
+budgets:
+  wall_time: 8m
+tags: [go, bugfix]

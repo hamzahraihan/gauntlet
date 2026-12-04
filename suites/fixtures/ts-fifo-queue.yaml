@@ -1,0 +1,13 @@
+schema: 1
+id: ts-fifo-queue
+repo: https://github.com/hamzahraihan/gauntlet-fixtures
+commit: 0d85c7e16f0f912a2b5597ec2bad65ca998c2ff5
+prompt: "Fix Queue.pop so it returns values in FIFO order. Do not edit tests. Stop when node --test ts/queue.test.ts passes."
+success:
+  command: "node --test ts/queue.test.ts"
+  timeout: 180s
+protected:
+  - "**/*.test.ts"
+budgets:
+  wall_time: 8m
+tags: [typescript, bugfix]
