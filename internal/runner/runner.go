@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -18,16 +17,22 @@ import (
 	"github.com/hamzahraihan/gauntlet/internal/model"
 	"github.com/hamzahraihan/gauntlet/internal/proc"
 	"github.com/hamzahraihan/gauntlet/internal/profile"
+	"github.com/hamzahraihan/gauntlet/internal/sandbox"
 	"github.com/hamzahraihan/gauntlet/internal/scorer"
+	"github.com/hamzahraihan/gauntlet/internal/workspace"
 )
 
-// Input is one trial to attempt.
+// Input is one trial to attempt. A nil Workspace or Sandbox selects the
+// degraded defaults (plain git worktree, unconfined) for unit tests; the CLI
+// is responsible for choosing and reporting real providers.
 type Input struct {
-	Task    model.Task
-	Profile model.Profile
-	Source  string // git repository that contains Task.Commit
-	Dir     string // checkout path; must not already exist
-	LogDir  string // where prompt, step logs and the patch are written
+	Task      model.Task
+	Profile   model.Profile
+	Source    string // git repository that contains Task.Commit
+	Dir       string // checkout path requested of the workspace provider
+	LogDir    string // where prompt, step logs and the patch are written
+	Workspace workspace.Provider
+	Sandbox   sandbox.Runner
 }
 
 // Trial runs the trial described by in. A trial that never started is reported
@@ -41,16 +46,47 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 		return nil, errors.New("runner: source, dir and log dir are required")
 	}
 
+	ws := in.Workspace
+	if ws == nil {
+		ws = workspace.Git()
+	}
+	sb := in.Sandbox
+	if sb == nil {
+		sb = sandbox.None()
+	}
+
 	start := time.Now()
-	t := &model.Trial{TaskID: in.Task.ID, Profile: in.Profile.Name}
+	t := &model.Trial{
+		TaskID:    in.Task.ID,
+		Profile:   in.Profile.Name,
+		Workspace: ws.Kind(),
+		Sandbox:   sb.Kind(),
+	}
 	defer func() { t.Duration = time.Since(start) }()
 
 	if err := os.MkdirAll(in.LogDir, 0o755); err != nil {
 		return nil, err
 	}
+	if !ws.Available(ctx) {
+		t.Outcome = model.NotRun
+		t.Reason = "workspace provider unavailable"
+		return t, nil
+	}
+	if !sb.Available(ctx) {
+		t.Outcome = model.NotRun
+		t.Reason = "sandbox unavailable"
+		return t, nil
+	}
 
 	// 1. Checkout. A trial that cannot get its own checkout never ran.
-	if err := addWorktree(ctx, in.Source, in.Dir, in.Task.Commit); err != nil {
+	checkout, err := ws.Create(ctx, workspace.Input{
+		Repo:   in.Source,
+		Commit: in.Task.Commit,
+		Name:   in.Task.ID + "-" + in.Profile.Name,
+		Prompt: in.Task.Prompt,
+		Dir:    in.Dir,
+	})
+	if err != nil {
 		t.Outcome = model.NotRun
 		t.Reason = fmt.Sprintf("checkout: %v", err)
 		return t, nil
@@ -65,9 +101,10 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 	}
 	t.Prompt = promptPath
 
-	// 3. Setup. Its failure is provisioning, never the profile's fault.
+	// 3. Setup. Its failure is provisioning, never the profile's fault, and it
+	// runs outside the sandbox: it prepares the checkout for the agent.
 	if in.Task.Setup != nil {
-		step, res, err := runStep(ctx, "setup", in.Task.Setup.Command, in.Dir, in.Task.Setup.Timeout, nil, in.LogDir, t)
+		step, res, err := runStep(ctx, "setup", in.Task.Setup.Command, checkout.Path, in.Task.Setup.Timeout, nil, in.LogDir, t)
 		if err != nil {
 			return nil, err
 		}
@@ -80,34 +117,46 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 
 	// 4. Snapshot after setup: dependency installs and generated files are not
 	// the agent's work.
-	setupTree, err := scorer.Snapshot(ctx, in.Dir, in.Task.Commit)
+	setupTree, err := scorer.Snapshot(ctx, checkout.Path, in.Task.Commit)
 	if err != nil {
 		t.Outcome = model.NotRun
 		t.Reason = fmt.Sprintf("snapshot after setup: %v", err)
 		return t, nil
 	}
 
-	// 5. Agent.
-	command, err := profile.Render(in.Profile.Command, in.Dir, promptPath)
+	// 5. Agent, confined by the selected sandbox.
+	command, err := profile.Render(in.Profile.Command, checkout.Path, promptPath)
 	if err != nil {
 		t.Outcome = model.NotRun
 		t.Reason = fmt.Sprintf("profile %q: %v", in.Profile.Name, err)
 		return t, nil
 	}
-	agentStep, agentRes, err := runStep(ctx, "agent", command, in.Dir, wallBudget(in.Task, in.Profile), in.Profile.Env, in.LogDir, t)
+	budget := wallBudget(in.Task, in.Profile)
+	agentStep, agentRes, err := runAgentStep(ctx, sb, command, checkout.Path, budget, in.Profile.Env, in.LogDir, t)
 	if err != nil {
 		return nil, err
+	}
+	if agentRes.SetupFailed {
+		t.Outcome = model.NotRun
+		t.Reason = fmt.Sprintf("sandbox could not start the agent; see %s", agentStep.LogPath)
+		return t, nil
 	}
 	if agentRes.TimedOut {
 		// The diff still gets captured and scored: a timeout must not hide how
 		// far the agent got.
-		_ = measure(ctx, in, t, setupTree, &agentStep)
+		_ = measure(ctx, in, checkout.Path, t, setupTree)
 		t.Outcome = model.Timeout
-		t.Reason = fmt.Sprintf("agent exceeded %s; see %s", wallBudget(in.Task, in.Profile), agentStep.LogPath)
+		t.Reason = fmt.Sprintf("agent exceeded %s; see %s", budget, agentStep.LogPath)
+		return t, nil
+	}
+	if len(agentRes.Limits) > 0 {
+		_ = measure(ctx, in, checkout.Path, t, setupTree)
+		t.Outcome = model.BudgetExceeded
+		t.Reason = fmt.Sprintf("sandbox limit hit: %s; see %s", strings.Join(agentRes.Limits, ", "), agentStep.LogPath)
 		return t, nil
 	}
 
-	if err := measure(ctx, in, t, setupTree, &agentStep); err != nil {
+	if err := measure(ctx, in, checkout.Path, t, setupTree); err != nil {
 		t.Outcome = model.NotRun
 		t.Reason = fmt.Sprintf("measure: %v", err)
 		return t, nil
@@ -121,8 +170,8 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 		return t, nil
 	}
 
-	// 7. The success command is the verdict.
-	successStep, successRes, err := runStep(ctx, "success", in.Task.Success.Command, in.Dir, in.Task.Success.Timeout, nil, in.LogDir, t)
+	// 7. The success command is the verdict, also outside the sandbox.
+	successStep, successRes, err := runStep(ctx, "success", in.Task.Success.Command, checkout.Path, in.Task.Success.Timeout, nil, in.LogDir, t)
 	if err != nil {
 		return nil, err
 	}
@@ -138,28 +187,6 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 	}
 	t.Outcome = model.Passed
 	return t, nil
-}
-
-// RemoveCheckout forgets a trial's worktree. It is safe to call twice.
-func RemoveCheckout(ctx context.Context, source, dir string) error {
-	cmd := exec.CommandContext(ctx, "git", "-C", source, "worktree", "remove", "--force", dir)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		if rmErr := os.RemoveAll(dir); rmErr != nil {
-			return fmt.Errorf("remove checkout %s: %v (%s)", dir, err, strings.TrimSpace(string(out)))
-		}
-	}
-	return nil
-}
-
-func addWorktree(ctx context.Context, source, dir, commit string) error {
-	if _, err := os.Stat(dir); err == nil {
-		return fmt.Errorf("%s already exists", dir)
-	}
-	cmd := exec.CommandContext(ctx, "git", "-C", source, "worktree", "add", "--detach", dir, commit)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
 }
 
 func wallBudget(task model.Task, p model.Profile) time.Duration {
@@ -179,11 +206,36 @@ func runStep(
 	t *model.Trial,
 ) (model.StepRun, proc.Result, error) {
 	res, err := proc.Run(ctx, proc.Spec{Command: command, Dir: dir, Timeout: timeout, Env: env})
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return model.StepRun{}, res, err
+	return recordStep(name, command, res, err, logDir, t)
+}
+
+func runAgentStep(
+	ctx context.Context,
+	sb sandbox.Runner,
+	command, dir string,
+	timeout time.Duration,
+	env []string,
+	logDir string,
+	t *model.Trial,
+) (model.StepRun, sandbox.Result, error) {
+	res, err := sb.Run(ctx, proc.Spec{Command: command, Dir: dir, Timeout: timeout, Env: env})
+	t.Violations = append(t.Violations, res.Violations...)
+	step, _, err := recordStep("agent", command, res.Result, err, logDir, t)
+	return step, res, err
+}
+
+func recordStep(
+	name, command string,
+	res proc.Result,
+	runErr error,
+	logDir string,
+	t *model.Trial,
+) (model.StepRun, proc.Result, error) {
+	if runErr != nil {
+		if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
+			return model.StepRun{}, res, runErr
 		}
-		return model.StepRun{}, res, fmt.Errorf("%s: %w", name, err)
+		return model.StepRun{}, res, fmt.Errorf("%s: %w", name, runErr)
 	}
 
 	step := model.StepRun{
@@ -206,12 +258,12 @@ func runStep(
 	return step, res, nil
 }
 
-func measure(ctx context.Context, in Input, t *model.Trial, setupTree string, agentStep *model.StepRun) error {
-	finalTree, err := scorer.Snapshot(ctx, in.Dir, in.Task.Commit)
+func measure(ctx context.Context, in Input, dir string, t *model.Trial, setupTree string) error {
+	finalTree, err := scorer.Snapshot(ctx, dir, in.Task.Commit)
 	if err != nil {
 		return err
 	}
-	diff, tampered, err := scorer.AgentWork(ctx, in.Dir, setupTree, finalTree, in.Task.Protected)
+	diff, tampered, err := scorer.AgentWork(ctx, dir, setupTree, finalTree, in.Task.Protected)
 	if err != nil {
 		return err
 	}
@@ -219,8 +271,5 @@ func measure(ctx context.Context, in Input, t *model.Trial, setupTree string, ag
 	if !in.Task.AllowTestEdits {
 		t.Tampered = tampered
 	}
-	if err := os.WriteFile(filepath.Join(in.LogDir, "diff.patch"), []byte(diff.Patch), 0o600); err != nil {
-		return err
-	}
-	return nil
+	return os.WriteFile(filepath.Join(in.LogDir, "diff.patch"), []byte(diff.Patch), 0o600)
 }

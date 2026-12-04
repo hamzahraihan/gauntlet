@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/hamzahraihan/gauntlet/internal/model"
+	"github.com/hamzahraihan/gauntlet/internal/proc"
+	"github.com/hamzahraihan/gauntlet/internal/sandbox"
 )
 
 // TestHelperAgent re-executes this test binary as a controllable agent. Doing
@@ -118,6 +120,9 @@ func TestTrialPasses(t *testing.T) {
 	if len(trial.Steps) != 2 {
 		t.Errorf("Steps = %d, want agent+success", len(trial.Steps))
 	}
+	if trial.Workspace != model.WorkspaceGitWorktree || trial.Sandbox != model.SandboxNone {
+		t.Errorf("degradation facts = %s/%s, want git-worktree/none", trial.Workspace, trial.Sandbox)
+	}
 	for _, step := range trial.Steps {
 		if _, err := os.Stat(step.LogPath); err != nil {
 			t.Errorf("missing log for %s: %v", step.Name, err)
@@ -183,6 +188,42 @@ func TestSetupFailureIsNotRun(t *testing.T) {
 	}
 	if len(trial.Steps) != 1 || trial.Steps[0].Name != "setup" {
 		t.Errorf("Steps = %+v, want only setup", trial.Steps)
+	}
+}
+
+// reportingSandbox pretends to be agentbox: it runs the command normally but
+// reports a violation. Violations are data, so the trial must still pass.
+type reportingSandbox struct{}
+
+func (reportingSandbox) Kind() model.SandboxKind { return model.SandboxAgentbox }
+
+func (reportingSandbox) Available(context.Context) bool { return true }
+
+func (reportingSandbox) Run(ctx context.Context, spec proc.Spec) (sandbox.Result, error) {
+	res, err := sandbox.None().Run(ctx, spec)
+	res.Violations = []model.Violation{{Kind: "write", Path: "outside", Operation: "open", Raw: `{"kind":"write"}`}}
+	return res, err
+}
+
+func TestViolationsAreRecordedButNotFatal(t *testing.T) {
+	repo, commit := newRepo(t)
+	task := testTask(repo, commit)
+	trial, err := Trial(context.Background(), Input{
+		Task:    task,
+		Profile: testProfile(t, "fix"),
+		Source:  repo,
+		Dir:     filepath.Join(t.TempDir(), "trial"),
+		LogDir:  filepath.Join(t.TempDir(), "logs"),
+		Sandbox: reportingSandbox{},
+	})
+	if err != nil {
+		t.Fatalf("Trial: %v", err)
+	}
+	if trial.Outcome != model.Passed {
+		t.Fatalf("Outcome = %s, reason = %s", trial.Outcome, trial.Reason)
+	}
+	if trial.Sandbox != model.SandboxAgentbox || len(trial.Violations) != 1 {
+		t.Fatalf("Sandbox = %s, Violations = %+v", trial.Sandbox, trial.Violations)
 	}
 }
 
