@@ -38,12 +38,24 @@ type Result struct {
 
 // Run executes the command through the platform shell.
 func Run(ctx context.Context, spec Spec) (Result, error) {
-	res := Result{ExitCode: -1}
 	if strings.TrimSpace(spec.Command) == "" {
-		return res, errors.New("empty command")
+		return Result{ExitCode: -1}, errors.New("empty command")
 	}
+	return runCmd(ctx, spec, newShell(spec.Command))
+}
 
-	cmd := newShell(spec.Command)
+// RunArgv executes a program without a shell, with the same timeout, output
+// cap and process-tree kill as Run. Wrappers such as agentbox need to pass a
+// command as argv rather than as a shell string.
+func RunArgv(ctx context.Context, spec Spec, argv []string) (Result, error) {
+	if len(argv) == 0 {
+		return Result{ExitCode: -1}, errors.New("empty argv")
+	}
+	return runCmd(ctx, spec, exec.Command(argv[0], argv[1:]...))
+}
+
+func runCmd(ctx context.Context, spec Spec, cmd *exec.Cmd) (Result, error) {
+	res := Result{ExitCode: -1}
 	cmd.Dir = spec.Dir
 	if len(spec.Env) > 0 {
 		cmd.Env = append(os.Environ(), spec.Env...)
