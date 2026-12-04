@@ -160,3 +160,17 @@ Checked on 2026-12-03. The name `gauntlet` stays.
 - `github.com/hamzahraihan/gauntlet` exists and is ours. Go module path: `github.com/hamzahraihan/gauntlet`.
 - The unscoped npm name `gauntlet` is taken (2014), as are crates.io and PyPI. Any published TypeScript package must be scoped.
 - GitHub collisions to differentiate against in the repo description: `project-gauntlet/gauntlet` (823★ Rust launcher), `gauntlet-lang/gauntlet`, and `prime-radiant-inc/gauntlet` (LLM QA harness, closest in scope).
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live as GitHub issues in `hamzahraihan/gauntlet`, created and read with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Five canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` at the repo root, ADRs under `docs/decisions/`. See `docs/agents/domain.md`.
