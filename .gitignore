@@ -2,3 +2,6 @@
 /gauntlet
 /gauntlet.exe
 /.gauntlet/
+
+# Deepwork process state
+/.slim/deepwork/

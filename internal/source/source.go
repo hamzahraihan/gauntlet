@@ -1,0 +1,248 @@
+// Package source prepares the repository checkout a trial's worktree is made
+// from.
+//
+// A local source repository is never mutated: the commit is verified in place
+// and then hardlink-cloned into the cache. Every cache is detached exactly on
+// the requested commit, and its name includes the commit, so preparing two
+// commits of one repository never shares a cache.
+package source
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+var (
+	commitPattern = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
+	scpLike       = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:`)
+)
+
+// Resolver prepares cached checkouts, one per repository and commit.
+type Resolver struct {
+	CacheDir string
+	Offline  bool
+}
+
+// New returns a resolver that keeps its caches under cacheDir. Offline forbids
+// cloning a remote repository that is not cached yet.
+func New(cacheDir string, offline bool) *Resolver {
+	return &Resolver{CacheDir: cacheDir, Offline: offline}
+}
+
+// Prepare returns a cache directory with HEAD detached at commit. It may clone
+// on first use; for a local repo it never checks out or fetches in the source.
+func (r *Resolver) Prepare(ctx context.Context, repo, commit string) (string, error) {
+	if strings.TrimSpace(repo) == "" {
+		return "", fmt.Errorf("source: repo is required")
+	}
+	if strings.TrimSpace(commit) == "" {
+		return "", fmt.Errorf("source: commit is required")
+	}
+	if !commitPattern.MatchString(commit) {
+		return "", fmt.Errorf("source: commit %q must be a full 40-character SHA", commit)
+	}
+	commit = strings.ToLower(commit)
+	if strings.TrimSpace(r.CacheDir) == "" {
+		return "", fmt.Errorf("source: cache directory is required")
+	}
+	if err := os.MkdirAll(r.CacheDir, 0o755); err != nil {
+		return "", fmt.Errorf("source: create cache directory %s: %w", r.CacheDir, err)
+	}
+
+	if isRemote(repo) {
+		return r.prepareRemote(ctx, repo, commit)
+	}
+	return r.prepareLocal(ctx, repo, commit)
+}
+
+// isRemote recognizes a URL (any scheme) or the scp-like git@host:path form.
+// Anything else is a local filesystem path.
+func isRemote(repo string) bool {
+	return strings.Contains(repo, "://") || scpLike.MatchString(repo)
+}
+
+func (r *Resolver) prepareLocal(ctx context.Context, repo, commit string) (string, error) {
+	src, err := filepath.Abs(repo)
+	if err != nil {
+		return "", fmt.Errorf("source: resolve %q: %w", repo, err)
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		return "", fmt.Errorf("source: local repo %s: %w", repo, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("source: local repo %s is not a directory", repo)
+	}
+	// Verify before cloning, and only read: never checkout or fetch here.
+	if err := verifyCommit(ctx, src, commit, repo); err != nil {
+		return "", err
+	}
+
+	dir := filepath.Join(r.CacheDir, fmt.Sprintf("local-%s@%s", localKey(src), commit[:12]))
+	if info, err := os.Stat(dir); err == nil && info.IsDir() {
+		if verifyCommit(ctx, dir, commit, repo) == nil {
+			if err := checkoutDetached(ctx, dir, commit); err != nil {
+				return "", err
+			}
+			return dir, nil
+		}
+		// The source object was rewritten, so the cache is unusable.
+		if err := os.RemoveAll(dir); err != nil {
+			return "", fmt.Errorf("source: replace stale cache %s: %w", dir, err)
+		}
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("source: stat cache %s: %w", dir, err)
+	}
+
+	if err := cloneNoCheckout(ctx, src, dir); err != nil {
+		return "", err
+	}
+	if err := checkoutDetached(ctx, dir, commit); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+func (r *Resolver) prepareRemote(ctx context.Context, repo, commit string) (string, error) {
+	name, err := remoteCacheName(repo, commit)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(r.CacheDir, name)
+
+	present := false
+	if info, err := os.Stat(dir); err == nil {
+		present = info.IsDir()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("source: stat cache %s: %w", dir, err)
+	}
+
+	if !present {
+		if r.Offline {
+			return "", fmt.Errorf("source: offline: no cache for %s at %s (looked in %s); refusing to clone", repo, commit, dir)
+		}
+		if err := cloneNoCheckout(ctx, repo, dir); err != nil {
+			return "", err
+		}
+		if err := checkoutDetached(ctx, dir, commit); err != nil {
+			return "", err
+		}
+		return dir, nil
+	}
+
+	if !r.Offline {
+		if ferr := fetch(ctx, dir); ferr != nil {
+			// The commit may already be present; only fail if it is not.
+			if verr := verifyCommit(ctx, dir, commit, repo); verr != nil {
+				return "", fmt.Errorf("%w; fetch also failed: %v", verr, ferr)
+			}
+		}
+	}
+	if err := verifyCommit(ctx, dir, commit, repo); err != nil {
+		return "", err
+	}
+	if err := checkoutDetached(ctx, dir, commit); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// localKey is a short, stable fingerprint of the absolute local repo path.
+func localKey(abs string) string {
+	sum := sha256.Sum256([]byte(abs))
+	return hex.EncodeToString(sum[:])[:8]
+}
+
+// remoteCacheName is <owner>-<repo>@<12-char commit>, so different commits of
+// one repository get different directories.
+func remoteCacheName(repo, commit string) (string, error) {
+	trimmed := strings.TrimSuffix(strings.TrimRight(repo, `/\`), ".git")
+
+	if i := strings.Index(trimmed, "://"); i >= 0 {
+		rest := trimmed[i+len("://"):]
+		j := strings.Index(rest, "/")
+		if j < 0 {
+			return "", fmt.Errorf("source: cannot derive owner/repo from %q", repo)
+		}
+		trimmed = rest[j:]
+	} else if j := strings.Index(trimmed, ":"); j >= 0 {
+		trimmed = trimmed[j+1:]
+	}
+
+	parts := strings.Split(strings.Trim(trimmed, "/"), "/")
+	if len(parts) < 2 {
+		return "", fmt.Errorf("source: cannot derive owner/repo from %q", repo)
+	}
+	owner := sanitize(parts[len(parts)-2])
+	name := sanitize(parts[len(parts)-1])
+	if owner == "" || name == "" {
+		return "", fmt.Errorf("source: cannot derive owner/repo from %q", repo)
+	}
+	return fmt.Sprintf("%s-%s@%s", owner, name, commit[:12]), nil
+}
+
+// sanitize keeps a path component usable as a directory name.
+func sanitize(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z',
+			r >= 'A' && r <= 'Z',
+			r >= '0' && r <= '9',
+			r == '.', r == '_', r == '-':
+			return r
+		default:
+			return '_'
+		}
+	}, s)
+}
+
+func cloneNoCheckout(ctx context.Context, src, dir string) error {
+	cmd := exec.CommandContext(ctx, "git", "clone", "--no-checkout", "--", src, dir)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return fmt.Errorf("source: git clone %s: %v: %s", src, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func fetch(ctx context.Context, dir string) error {
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "fetch", "--quiet", "--tags")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("git fetch: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func checkoutDetached(ctx context.Context, dir, commit string) error {
+	// --force makes reuse reliable: the cache may carry leftovers from an
+	// interrupted preparation.
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "checkout", "--detach", "--force", commit)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("source: checkout %s in %s: %v: %s", commit, dir, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func verifyCommit(ctx context.Context, dir, commit, repo string) error {
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--verify", "--quiet", commit+"^{commit}")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("source: commit %s is missing from %s: %s", commit, repo, msg)
+		}
+		return fmt.Errorf("source: commit %s is missing from %s", commit, repo)
+	}
+	return nil
+}

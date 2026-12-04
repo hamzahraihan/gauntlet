@@ -33,11 +33,16 @@ type Input struct {
 	LogDir    string // where prompt, step logs and the patch are written
 	Workspace workspace.Provider
 	Sandbox   sandbox.Runner
+	// OnCheckout is called once the provider created the checkout. The caller
+	// owns removal: the trial result must be persisted first.
+	OnCheckout func(workspace.Checkout)
 }
 
 // Trial runs the trial described by in. A trial that never started is reported
 // as NotRun with a reason, not as an error: only a bug in the harness (an
-// impossible input) returns an error.
+// impossible input) returns an error. OnCheckout, when set, receives the
+// checkout the trial used so the caller can remove the worktree after saving
+// the result.
 func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 	if in.Task.ID == "" {
 		return nil, errors.New("runner: task has no id")
@@ -90,6 +95,9 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 		t.Outcome = model.NotRun
 		t.Reason = fmt.Sprintf("checkout: %v", err)
 		return t, nil
+	}
+	if in.OnCheckout != nil {
+		in.OnCheckout(checkout)
 	}
 
 	// 2. Prompt, written outside the checkout so it never shows up in a diff.

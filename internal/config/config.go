@@ -1,0 +1,272 @@
+// Package config loads gauntlet.yaml: the schema version, the run defaults and
+// the profiles a run may invoke.
+//
+// Like the task loader, a config is decoded into a private wire type and only
+// becomes the exported Config after it validates, so callers never hold a
+// half-valid config.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/hamzahraihan/gauntlet/internal/model"
+	"github.com/hamzahraihan/gauntlet/internal/profile"
+)
+
+// Schema is the config version this package understands.
+const Schema = 1
+
+// Defaults applied when the defaults block (or one of its fields) is absent.
+const (
+	DefaultTrials   = 3
+	DefaultParallel = 2
+)
+
+var (
+	namePattern       = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	promptPlaceholder = regexp.MustCompile(`\{\{\s*prompt_file\s*\}\}`)
+)
+
+// Defaults are the trial count and parallelism a run uses unless its flags
+// override them.
+type Defaults struct {
+	Trials   int
+	Parallel int
+}
+
+// Config is one validated gauntlet.yaml. Profiles are sorted by name so that
+// report output and config hashes do not depend on file order.
+type Config struct {
+	Schema   int
+	Defaults Defaults
+	Profiles []model.Profile
+}
+
+// ValidationError lists every problem found in a config, not just the first.
+type ValidationError struct {
+	Problems []string
+}
+
+func (e *ValidationError) Error() string {
+	if len(e.Problems) == 1 {
+		return e.Problems[0]
+	}
+	return fmt.Sprintf("%d problems: %s", len(e.Problems), strings.Join(e.Problems, "; "))
+}
+
+// Load reads and validates the config at path.
+func Load(path string) (*Config, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	dec := yaml.NewDecoder(f)
+	dec.KnownFields(true)
+
+	var s spec
+	if err := dec.Decode(&s); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("%s: empty document", path)
+		}
+		return nil, fmt.Errorf("%s: parse: %w", path, err)
+	}
+
+	cfg, problems := s.config()
+	if len(problems) > 0 {
+		return nil, fmt.Errorf("%s: %w", path, &ValidationError{Problems: problems})
+	}
+	return cfg, nil
+}
+
+// spec is the schema: 1 wire format, kept separate from Config so field names
+// and defaults stay a migration surface.
+type spec struct {
+	Schema   int           `yaml:"schema"`
+	Defaults *defaultsSpec `yaml:"defaults"`
+	Profiles []profileSpec `yaml:"profiles"`
+}
+
+type defaultsSpec struct {
+	Trials   *int `yaml:"trials"`
+	Parallel *int `yaml:"parallel"`
+}
+
+type profileSpec struct {
+	Name    string      `yaml:"name"`
+	Agent   string      `yaml:"agent"`
+	Command string      `yaml:"command"`
+	Env     []string    `yaml:"env"`
+	Budgets *budgetSpec `yaml:"budgets"`
+}
+
+type budgetSpec struct {
+	WallTime   *duration `yaml:"wall_time"`
+	MaxCostUSD *float64  `yaml:"max_cost_usd"`
+	MaxTokens  *int      `yaml:"max_tokens"`
+}
+
+func (s *spec) config() (*Config, []string) {
+	var p []string
+	add := func(format string, args ...any) { p = append(p, fmt.Sprintf(format, args...)) }
+
+	if s.Schema != Schema {
+		add("schema: must be %d, got %d", Schema, s.Schema)
+	}
+
+	defaults := Defaults{Trials: DefaultTrials, Parallel: DefaultParallel}
+	if s.Defaults != nil {
+		if v := s.Defaults.Trials; v != nil {
+			if *v <= 0 {
+				add("defaults.trials: must be positive when set")
+			} else {
+				defaults.Trials = *v
+			}
+		}
+		if v := s.Defaults.Parallel; v != nil {
+			if *v <= 0 {
+				add("defaults.parallel: must be positive when set")
+			} else {
+				defaults.Parallel = *v
+			}
+		}
+	}
+
+	if len(s.Profiles) == 0 {
+		add("profiles: at least one profile is required")
+	}
+
+	seen := make(map[string]bool, len(s.Profiles))
+	profiles := make([]model.Profile, 0, len(s.Profiles))
+	for i := range s.Profiles {
+		field := fmt.Sprintf("profiles[%d]", i)
+		p = append(p, s.Profiles[i].validate(field, seen)...)
+		profiles = append(profiles, s.Profiles[i].profile())
+	}
+
+	sort.Slice(profiles, func(i, j int) bool { return profiles[i].Name < profiles[j].Name })
+
+	if len(p) > 0 {
+		return nil, p
+	}
+	return &Config{Schema: s.Schema, Defaults: defaults, Profiles: profiles}, nil
+}
+
+func (p *profileSpec) validate(field string, seen map[string]bool) []string {
+	var problems []string
+	add := func(format string, args ...any) {
+		problems = append(problems, fmt.Sprintf(format, args...))
+	}
+
+	name := strings.TrimSpace(p.Name)
+	switch {
+	case name == "":
+		add("%s.name: required", field)
+	case !namePattern.MatchString(name):
+		add("%s.name: %q must be a lowercase slug such as opencode-sonnet", field, p.Name)
+	case seen[name]:
+		add("%s.name: duplicate profile name %q", field, name)
+	default:
+		seen[name] = true
+	}
+
+	if strings.TrimSpace(p.Agent) == "" {
+		add("%s.agent: required", field)
+	}
+
+	switch {
+	case strings.TrimSpace(p.Command) == "":
+		add("%s.command: required", field)
+	default:
+		if _, err := profile.Render(p.Command, "/work", "/prompt"); err != nil {
+			add("%s.command: %v", field, err)
+		} else if !promptPlaceholder.MatchString(p.Command) {
+			add("%s.command: must contain the {{prompt_file}} placeholder", field)
+		}
+	}
+
+	for i, entry := range p.Env {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			add("%s.env[%d]: %q must be KEY=VALUE", field, i, entry)
+			continue
+		}
+		if strings.TrimSpace(key) == "" {
+			add("%s.env[%d]: %q has an empty key", field, i, entry)
+		}
+	}
+
+	if b := p.Budgets; b != nil {
+		if b.WallTime != nil && time.Duration(*b.WallTime) <= 0 {
+			add("%s.budgets.wall_time: must be positive when set; omit it for no limit", field)
+		}
+		if b.MaxCostUSD != nil && *b.MaxCostUSD <= 0 {
+			add("%s.budgets.max_cost_usd: must be positive when set; omit it for no limit", field)
+		}
+		if b.MaxTokens != nil && *b.MaxTokens <= 0 {
+			add("%s.budgets.max_tokens: must be positive when set; omit it for no limit", field)
+		}
+	}
+
+	return problems
+}
+
+func (p *profileSpec) profile() model.Profile {
+	out := model.Profile{
+		Name:    strings.TrimSpace(p.Name),
+		Agent:   strings.TrimSpace(p.Agent),
+		Command: strings.TrimSpace(p.Command),
+	}
+	if len(p.Env) > 0 {
+		out.Env = append([]string(nil), p.Env...)
+	}
+	if b := p.Budgets.budgets(); b != nil {
+		out.Budgets = b
+	}
+	return out
+}
+
+// budgets returns nil when the block imposes nothing, so "no profile budget"
+// and "empty profile budget" cannot be confused downstream.
+func (b *budgetSpec) budgets() *model.Budgets {
+	if b == nil {
+		return nil
+	}
+	out := &model.Budgets{MaxCostUSD: b.MaxCostUSD, MaxTokens: b.MaxTokens}
+	if b.WallTime != nil {
+		out.WallTime = time.Duration(*b.WallTime)
+	}
+	if out.WallTime == 0 && out.MaxCostUSD == nil && out.MaxTokens == nil {
+		return nil
+	}
+	return out
+}
+
+// duration accepts only unit-bearing strings such as "10m" or "300s". A bare
+// integer is rejected because YAML would happily read it as nanoseconds.
+type duration time.Duration
+
+func (d *duration) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind != yaml.ScalarNode {
+		return fmt.Errorf("duration must be a string such as \"10m\"")
+	}
+	if value.Tag == "!!int" || value.Tag == "!!float" {
+		return fmt.Errorf("duration %q needs units, such as \"10m\"", value.Value)
+	}
+	parsed, err := time.ParseDuration(value.Value)
+	if err != nil {
+		return fmt.Errorf("%q is not a duration; use forms like \"10m\" or \"300s\"", value.Value)
+	}
+	*d = duration(parsed)
+	return nil
+}

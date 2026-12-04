@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +85,48 @@ func TestTimeoutKillsTheProcess(t *testing.T) {
 	}
 	if res.ExitCode != -1 {
 		t.Errorf("ExitCode = %d, want -1 for a killed process", res.ExitCode)
+	}
+}
+
+// A profile template typically starts with a quoted path and may quote
+// arguments later. cmd.exe used to split `-test.run=x` when such a command was
+// passed through /c without an extra wrapping quote.
+func TestQuotedExecutableWithQuotedArgument(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := filepath.Join(t.TempDir(), "prompt.txt")
+	if err := os.WriteFile(prompt, []byte("fix it"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := `"` + exe + `" -test.run=TestHelperProcess "` + prompt + `"`
+	res, err := Run(context.Background(), Spec{
+		Command: command,
+		Dir:     t.TempDir(),
+		Env:     []string{"GO_WANT_HELPER=1", "HELPER_MODE=ok"},
+		Timeout: 30 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.ExitCode != 0 || !strings.Contains(res.Stdout, "hello from helper") {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %q", res.ExitCode, res.Stdout, res.Stderr)
+	}
+}
+
+func TestShellOperatorsInsideQuotedCommand(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("cmd.exe quoting rule")
+	}
+	dir := t.TempDir()
+	res, err := Run(context.Background(), Spec{Command: `echo hi > out.txt`, Dir: dir, Timeout: 30 * time.Second})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("Run = %+v, %v", res, err)
+	}
+	body, err := os.ReadFile(filepath.Join(dir, "out.txt"))
+	if err != nil || !strings.Contains(string(body), "hi") {
+		t.Fatalf("redirection did not run: %q, %v", body, err)
 	}
 }
 

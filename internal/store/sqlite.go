@@ -1,0 +1,301 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/hamzahraihan/gauntlet/internal/model"
+	_ "modernc.org/sqlite"
+)
+
+const (
+	createRuns = `
+CREATE TABLE IF NOT EXISTS runs (
+	id            TEXT PRIMARY KEY,
+	suite         TEXT NOT NULL,
+	started_at    TEXT NOT NULL,
+	finished_at   TEXT,
+	status        TEXT NOT NULL,
+	manifest_json TEXT NOT NULL
+)`
+
+	createTrials = `
+CREATE TABLE IF NOT EXISTS trials (
+	run_id       TEXT NOT NULL REFERENCES runs(id),
+	task_id      TEXT NOT NULL,
+	profile      TEXT NOT NULL,
+	trial_index  INTEGER NOT NULL,
+	outcome      TEXT NOT NULL,
+	duration_ms  INTEGER NOT NULL,
+	cost_usd     REAL,
+	tokens       INTEGER,
+	diff_files   INTEGER NOT NULL,
+	diff_added   INTEGER NOT NULL,
+	diff_removed INTEGER NOT NULL,
+	violations   INTEGER NOT NULL,
+	workspace    TEXT NOT NULL,
+	sandbox      TEXT NOT NULL,
+	reason       TEXT NOT NULL,
+	detail_json  TEXT NOT NULL,
+	PRIMARY KEY (run_id, task_id, profile, trial_index)
+)`
+)
+
+// sqliteStore is the only Store implementation. It deliberately keeps a single
+// connection: SQLite has one writer, and serialising through database/sql also
+// serialises concurrent SaveTrial calls without a mutex in this package.
+type sqliteStore struct {
+	db *sql.DB
+}
+
+// Open opens (creating when needed) the SQLite database at path. Parent
+// directories are created. The returned Store is safe for concurrent use, but
+// writes are serialised through a single connection.
+func Open(path string) (Store, error) {
+	if path == "" {
+		return nil, errors.New("store: empty database path")
+	}
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("store: create database directory: %w", err)
+		}
+	}
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("store: open %s: %w", path, err)
+	}
+	db.SetMaxOpenConns(1)
+
+	for _, pragma := range []string{
+		"PRAGMA journal_mode=WAL",
+		"PRAGMA busy_timeout=5000",
+		"PRAGMA foreign_keys=ON",
+	} {
+		if _, err := db.Exec(pragma); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("store: %s: %w", pragma, err)
+		}
+	}
+	for _, stmt := range []string{createRuns, createTrials} {
+		if _, err := db.Exec(stmt); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("store: create schema: %w", err)
+		}
+	}
+
+	return &sqliteStore{db: db}, nil
+}
+
+// CreateRun inserts one run and its manifest. The whole manifest is stored as
+// JSON; the columns are duplicated only for querying and lifecycle updates.
+func (s *sqliteStore) CreateRun(ctx context.Context, m model.RunManifest) error {
+	if m.ID == "" {
+		return errors.New("store: run id is empty")
+	}
+	manifest, err := json.Marshal(m)
+	if err != nil {
+		return fmt.Errorf("store: marshal run %q: %w", m.ID, err)
+	}
+
+	var finished any
+	if !m.FinishedAt.IsZero() {
+		finished = formatTime(m.FinishedAt)
+	}
+
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO runs (id, suite, started_at, finished_at, status, manifest_json)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		m.ID, m.Suite, formatTime(m.StartedAt), finished, string(m.Status), string(manifest),
+	); err != nil {
+		return fmt.Errorf("store: create run %q: %w", m.ID, err)
+	}
+	return nil
+}
+
+// SaveTrial inserts or replaces one trial. The upsert is keyed by
+// (run, task, profile, index), so retrying a save after a crash is safe.
+//
+// cost_usd and tokens stay NULL when the agent did not report them: a nil
+// pointer is bound as NULL, never coerced to zero.
+func (s *sqliteStore) SaveTrial(ctx context.Context, runID string, index int, t model.Trial) error {
+	if runID == "" {
+		return errors.New("store: run id is empty")
+	}
+	if t.TaskID == "" || t.Profile == "" {
+		return errors.New("store: trial task id and profile are required")
+	}
+
+	detail, err := json.Marshal(t)
+	if err != nil {
+		return fmt.Errorf("store: marshal trial %s/%s/%d: %w", t.TaskID, t.Profile, index, err)
+	}
+
+	var costUSD any = t.CostUSD // typed nil binds as NULL
+	var tokens any = t.Tokens   // typed nil binds as NULL
+
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO trials (
+			run_id, task_id, profile, trial_index, outcome, duration_ms,
+			cost_usd, tokens, diff_files, diff_added, diff_removed, violations,
+			workspace, sandbox, reason, detail_json
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (run_id, task_id, profile, trial_index) DO UPDATE SET
+			outcome       = excluded.outcome,
+			duration_ms   = excluded.duration_ms,
+			cost_usd      = excluded.cost_usd,
+			tokens        = excluded.tokens,
+			diff_files    = excluded.diff_files,
+			diff_added    = excluded.diff_added,
+			diff_removed  = excluded.diff_removed,
+			violations    = excluded.violations,
+			workspace     = excluded.workspace,
+			sandbox       = excluded.sandbox,
+			reason        = excluded.reason,
+			detail_json   = excluded.detail_json`,
+		runID, t.TaskID, t.Profile, index, string(t.Outcome), t.Duration.Milliseconds(),
+		costUSD, tokens, t.Diff.Files, t.Diff.Added, t.Diff.Removed, len(t.Violations),
+		string(t.Workspace), string(t.Sandbox), t.Reason, string(detail),
+	); err != nil {
+		return fmt.Errorf("store: save trial %s/%s/%d: %w", t.TaskID, t.Profile, index, err)
+	}
+	return nil
+}
+
+// FinishRun updates only the lifecycle columns. The manifest JSON keeps the
+// status it had at creation; Load overlays these columns on top of it.
+func (s *sqliteStore) FinishRun(ctx context.Context, runID string, status model.RunStatus, finished time.Time) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE runs SET finished_at = ?, status = ? WHERE id = ?`,
+		formatTime(finished), string(status), runID)
+	if err != nil {
+		return fmt.Errorf("store: finish run %q: %w", runID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: finish run %q: %w", runID, err)
+	}
+	if n == 0 {
+		return ErrRunNotFound
+	}
+	return nil
+}
+
+// Load reads one run and all of its trials. Status and FinishedAt come from
+// the lifecycle columns, not from the manifest written at CreateRun. Cells are
+// left nil: aggregation belongs to the caller.
+func (s *sqliteStore) Load(ctx context.Context, runID string) (model.RunResult, error) {
+	var (
+		manifestJSON string
+		status       string
+		finishedAt   sql.NullString
+	)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT manifest_json, status, finished_at FROM runs WHERE id = ?`, runID,
+	).Scan(&manifestJSON, &status, &finishedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.RunResult{}, ErrRunNotFound
+	}
+	if err != nil {
+		return model.RunResult{}, fmt.Errorf("store: load run %q: %w", runID, err)
+	}
+
+	var manifest model.RunManifest
+	if err := json.Unmarshal([]byte(manifestJSON), &manifest); err != nil {
+		return model.RunResult{}, fmt.Errorf("store: decode run %q manifest: %w", runID, err)
+	}
+	manifest.Status = model.RunStatus(status)
+	if finishedAt.Valid {
+		t, err := time.Parse(time.RFC3339Nano, finishedAt.String)
+		if err != nil {
+			return model.RunResult{}, fmt.Errorf("store: decode run %q finished_at: %w", runID, err)
+		}
+		manifest.FinishedAt = t.UTC()
+	} else {
+		manifest.FinishedAt = time.Time{}
+	}
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT detail_json FROM trials
+		WHERE run_id = ?
+		ORDER BY task_id, profile, trial_index`, runID)
+	if err != nil {
+		return model.RunResult{}, fmt.Errorf("store: load trials for %q: %w", runID, err)
+	}
+	defer rows.Close()
+
+	trials := make([]model.Trial, 0)
+	for rows.Next() {
+		var detail string
+		if err := rows.Scan(&detail); err != nil {
+			return model.RunResult{}, fmt.Errorf("store: scan trial for %q: %w", runID, err)
+		}
+		var t model.Trial
+		if err := json.Unmarshal([]byte(detail), &t); err != nil {
+			return model.RunResult{}, fmt.Errorf("store: decode trial for %q: %w", runID, err)
+		}
+		trials = append(trials, t)
+	}
+	if err := rows.Err(); err != nil {
+		return model.RunResult{}, fmt.Errorf("store: load trials for %q: %w", runID, err)
+	}
+
+	return model.RunResult{Manifest: manifest, Trials: trials}, nil
+}
+
+// Latest returns the newest run that is not still marked running, so a crashed
+// run's residue does not become "the latest result".
+func (s *sqliteStore) Latest(ctx context.Context) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id FROM runs
+		WHERE status <> ?
+		ORDER BY started_at DESC, rowid DESC
+		LIMIT 1`, string(model.RunRunning),
+	).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrRunNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: latest run: %w", err)
+	}
+	return id, nil
+}
+
+// List returns every run id ordered oldest to newest.
+func (s *sqliteStore) List(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM runs ORDER BY started_at, rowid`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list runs: %w", err)
+	}
+	defer rows.Close()
+
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: scan run id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list runs: %w", err)
+	}
+	return ids, nil
+}
+
+func (s *sqliteStore) Close() error {
+	return s.db.Close()
+}
+
+// formatTime stores instants in one canonical form: UTC, RFC3339 with
+// nanoseconds. TEXT ordering is then chronological.
+func formatTime(t time.Time) string {
+	return t.UTC().Format(time.RFC3339Nano)
+}

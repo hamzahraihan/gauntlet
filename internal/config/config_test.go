@@ -1,0 +1,374 @@
+package config
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func loadBody(t *testing.T, body string) (*Config, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "gauntlet.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	return Load(path)
+}
+
+func TestLoad(t *testing.T) {
+	tests := []struct {
+		name    string
+		yaml    string
+		wantErr string
+		check   func(t *testing.T, c *Config)
+	}{
+		{
+			name: "minimal config uses default trials and parallel",
+			yaml: `
+schema: 1
+profiles:
+  - name: opencode-sonnet
+    agent: opencode
+    command: opencode run --dir {{workdir}} --prompt {{prompt_file}}
+`,
+			check: func(t *testing.T, c *Config) {
+				if c.Schema != 1 {
+					t.Errorf("Schema = %d", c.Schema)
+				}
+				if c.Defaults != (Defaults{Trials: 3, Parallel: 2}) {
+					t.Errorf("Defaults = %+v", c.Defaults)
+				}
+				if len(c.Profiles) != 1 || c.Profiles[0].Name != "opencode-sonnet" {
+					t.Fatalf("Profiles = %+v", c.Profiles)
+				}
+				if c.Profiles[0].Budgets != nil {
+					t.Errorf("Budgets = %+v, want nil", c.Profiles[0].Budgets)
+				}
+				if c.Profiles[0].Env != nil {
+					t.Errorf("Env = %v, want nil", c.Profiles[0].Env)
+				}
+			},
+		},
+		{
+			name: "profiles sorted by name, explicit trials kept",
+			yaml: `
+schema: 1
+defaults:
+  trials: 5
+profiles:
+  - name: zeta
+    agent: a
+    command: a {{prompt_file}}
+  - name: alpha
+    agent: b
+    command: b {{prompt_file}}
+`,
+			check: func(t *testing.T, c *Config) {
+				if c.Defaults.Trials != 5 || c.Defaults.Parallel != 2 {
+					t.Errorf("Defaults = %+v", c.Defaults)
+				}
+				names := []string{c.Profiles[0].Name, c.Profiles[1].Name}
+				if strings.Join(names, ",") != "alpha,zeta" {
+					t.Errorf("profile order = %v", names)
+				}
+			},
+		},
+		{
+			name: "defaults may set only parallel",
+			yaml: `
+schema: 1
+defaults:
+  parallel: 4
+profiles:
+  - name: p
+    agent: a
+    command: a {{prompt_file}}
+`,
+			check: func(t *testing.T, c *Config) {
+				if c.Defaults != (Defaults{Trials: 3, Parallel: 4}) {
+					t.Errorf("Defaults = %+v", c.Defaults)
+				}
+			},
+		},
+		{
+			name: "budgets parsed into the model type",
+			yaml: `
+schema: 1
+profiles:
+  - name: p
+    agent: a
+    command: a {{prompt_file}}
+    budgets:
+      wall_time: 10m
+      max_cost_usd: 0.5
+      max_tokens: 100000
+`,
+			check: func(t *testing.T, c *Config) {
+				b := c.Profiles[0].Budgets
+				if b == nil {
+					t.Fatal("Budgets = nil")
+				}
+				if b.WallTime != 10*time.Minute {
+					t.Errorf("WallTime = %v", b.WallTime)
+				}
+				if b.MaxCostUSD == nil || *b.MaxCostUSD != 0.5 {
+					t.Errorf("MaxCostUSD = %v", b.MaxCostUSD)
+				}
+				if b.MaxTokens == nil || *b.MaxTokens != 100000 {
+					t.Errorf("MaxTokens = %v", b.MaxTokens)
+				}
+			},
+		},
+		{
+			name: "empty budgets block means no budget",
+			yaml: `
+schema: 1
+profiles:
+  - name: p
+    agent: a
+    command: a {{prompt_file}}
+    budgets: {}
+`,
+			check: func(t *testing.T, c *Config) {
+				if c.Profiles[0].Budgets != nil {
+					t.Errorf("Budgets = %+v, want nil", c.Profiles[0].Budgets)
+				}
+			},
+		},
+		{
+			name: "env entries preserved verbatim",
+			yaml: `
+schema: 1
+profiles:
+  - name: p
+    agent: a
+    command: a {{prompt_file}}
+    env:
+      - API_KEY=secret
+      - EMPTY=
+`,
+			check: func(t *testing.T, c *Config) {
+				env := c.Profiles[0].Env
+				if len(env) != 2 || env[0] != "API_KEY=secret" || env[1] != "EMPTY=" {
+					t.Fatalf("Env = %v", env)
+				}
+			},
+		},
+		{
+			name: "spaced placeholder renders",
+			yaml: `
+schema: 1
+profiles:
+  - name: p
+    agent: a
+    command: 'a "{{ prompt_file }}"'
+`,
+			check: func(t *testing.T, c *Config) {
+				if c.Profiles[0].Command != `a "{{ prompt_file }}"` {
+					t.Errorf("Command = %q", c.Profiles[0].Command)
+				}
+			},
+		},
+		{
+			name:    "schema missing",
+			yaml:    "profiles:\n  - name: p\n    agent: a\n    command: a {{prompt_file}}\n",
+			wantErr: "schema",
+		},
+		{
+			name:    "schema wrong",
+			yaml:    "schema: 2\nprofiles:\n  - name: p\n    agent: a\n    command: a {{prompt_file}}\n",
+			wantErr: "schema",
+		},
+		{
+			name:    "defaults trials zero",
+			yaml:    "schema: 1\ndefaults:\n  trials: 0\nprofiles:\n  - name: p\n    agent: a\n    command: a {{prompt_file}}\n",
+			wantErr: "defaults.trials",
+		},
+		{
+			name:    "defaults parallel negative",
+			yaml:    "schema: 1\ndefaults:\n  parallel: -1\nprofiles:\n  - name: p\n    agent: a\n    command: a {{prompt_file}}\n",
+			wantErr: "defaults.parallel",
+		},
+		{
+			name:    "no profiles",
+			yaml:    "schema: 1\nprofiles: []\n",
+			wantErr: "at least one profile",
+		},
+		{
+			name: "duplicate profile names",
+			yaml: `
+schema: 1
+profiles:
+  - name: same
+    agent: a
+    command: a {{prompt_file}}
+  - name: same
+    agent: b
+    command: b {{prompt_file}}
+`,
+			wantErr: "duplicate",
+		},
+		{
+			name:    "name not a slug",
+			yaml:    "schema: 1\nprofiles:\n  - name: Build\n    agent: a\n    command: a {{prompt_file}}\n",
+			wantErr: "slug",
+		},
+		{
+			name:    "name with underscore",
+			yaml:    "schema: 1\nprofiles:\n  - name: build_two\n    agent: a\n    command: a {{prompt_file}}\n",
+			wantErr: "slug",
+		},
+		{
+			name:    "empty agent",
+			yaml:    "schema: 1\nprofiles:\n  - name: p\n    agent: \"\"\n    command: a {{prompt_file}}\n",
+			wantErr: "agent",
+		},
+		{
+			name:    "command missing prompt placeholder",
+			yaml:    "schema: 1\nprofiles:\n  - name: p\n    agent: a\n    command: a --dir {{workdir}}\n",
+			wantErr: "{{prompt_file}}",
+		},
+		{
+			name:    "command with unknown placeholder",
+			yaml:    "schema: 1\nprofiles:\n  - name: p\n    agent: a\n    command: a {{promt_file}}\n",
+			wantErr: "unknown placeholder",
+		},
+		{
+			name:    "empty command",
+			yaml:    "schema: 1\nprofiles:\n  - name: p\n    agent: a\n    command: \"  \"\n",
+			wantErr: "command",
+		},
+		{
+			name: "env entry without equals",
+			yaml: `
+schema: 1
+profiles:
+  - name: p
+    agent: a
+    command: a {{prompt_file}}
+    env:
+      - NOVALUE
+`,
+			wantErr: "KEY=VALUE",
+		},
+		{
+			name: "env entry with empty key",
+			yaml: `
+schema: 1
+profiles:
+  - name: p
+    agent: a
+    command: a {{prompt_file}}
+    env:
+      - "=value"
+`,
+			wantErr: "empty key",
+		},
+		{
+			name: "budgets wall_time zero",
+			yaml: `
+schema: 1
+profiles:
+  - name: p
+    agent: a
+    command: a {{prompt_file}}
+    budgets:
+      wall_time: 0s
+`,
+			wantErr: "budgets.wall_time",
+		},
+		{
+			name: "budgets cost zero",
+			yaml: `
+schema: 1
+profiles:
+  - name: p
+    agent: a
+    command: a {{prompt_file}}
+    budgets:
+      max_cost_usd: 0
+`,
+			wantErr: "max_cost_usd",
+		},
+		{
+			name: "budgets tokens negative",
+			yaml: `
+schema: 1
+profiles:
+  - name: p
+    agent: a
+    command: a {{prompt_file}}
+    budgets:
+      max_tokens: -1
+`,
+			wantErr: "max_tokens",
+		},
+		{
+			name: "budgets wall_time without units",
+			yaml: `
+schema: 1
+profiles:
+  - name: p
+    agent: a
+    command: a {{prompt_file}}
+    budgets:
+      wall_time: 10
+`,
+			wantErr: "units",
+		},
+		{
+			name:    "unknown field",
+			yaml:    "schema: 1\ntrial_count: 3\nprofiles:\n  - name: p\n    agent: a\n    command: a {{prompt_file}}\n",
+			wantErr: "field",
+		},
+		{
+			name:    "empty document",
+			yaml:    "",
+			wantErr: "empty document",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := loadBody(t, tt.yaml)
+			if tt.wantErr != "" {
+				if err == nil {
+					t.Fatalf("Load succeeded, want error containing %q", tt.wantErr)
+				}
+				if !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %q, want substring %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if tt.check != nil {
+				tt.check(t, cfg)
+			}
+		})
+	}
+}
+
+func TestLoadMissingFile(t *testing.T) {
+	if _, err := Load(filepath.Join(t.TempDir(), "absent.yaml")); err == nil {
+		t.Fatal("Load succeeded for a missing file")
+	}
+}
+
+func TestLoadReportsEveryProblem(t *testing.T) {
+	_, err := loadBody(t, "schema: 2\nprofiles:\n  - name: p\n    agent: \"\"\n    command: a\n")
+	if err == nil {
+		t.Fatal("Load accepted an invalid config")
+	}
+	var ve *ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("error type = %T, want *ValidationError", err)
+	}
+	if len(ve.Problems) < 2 {
+		t.Fatalf("Problems = %v, want one per field", ve.Problems)
+	}
+}

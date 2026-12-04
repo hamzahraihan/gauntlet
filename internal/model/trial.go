@@ -45,4 +45,8 @@ type Trial struct {
 	Workspace  WorkspaceKind
 	Sandbox    SandboxKind
 	Violations []Violation
+	// CostUSD and Tokens are nil when the agent did not report them. They are
+	// never estimated and never default to zero.
+	CostUSD *float64
+	Tokens  *int
 }

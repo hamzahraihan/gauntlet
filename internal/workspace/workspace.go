@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/hamzahraihan/gauntlet/internal/model"
@@ -50,14 +51,20 @@ func (gitProvider) Available(ctx context.Context) bool {
 }
 
 func (gitProvider) Create(ctx context.Context, in Input) (Checkout, error) {
-	if _, err := os.Stat(in.Dir); err == nil {
-		return Checkout{}, fmt.Errorf("workspace: %s already exists", in.Dir)
+	// git -C changes the directory it resolves relative paths from, so a
+	// relative checkout path would land inside the source repo.
+	dir, err := filepath.Abs(in.Dir)
+	if err != nil {
+		return Checkout{}, fmt.Errorf("workspace: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, "git", "-C", in.Repo, "worktree", "add", "--detach", in.Dir, in.Commit)
+	if _, err := os.Stat(dir); err == nil {
+		return Checkout{}, fmt.Errorf("workspace: %s already exists", dir)
+	}
+	cmd := exec.CommandContext(ctx, "git", "-C", in.Repo, "worktree", "add", "--detach", dir, in.Commit)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return Checkout{}, fmt.Errorf("workspace: git worktree add: %v: %s", err, strings.TrimSpace(string(out)))
 	}
-	return Checkout{ID: in.Name, Path: in.Dir, Source: in.Repo, Kind: model.WorkspaceGitWorktree}, nil
+	return Checkout{ID: in.Name, Path: dir, Source: in.Repo, Kind: model.WorkspaceGitWorktree}, nil
 }
 
 func (gitProvider) Remove(ctx context.Context, c Checkout) error {

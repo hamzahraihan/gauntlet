@@ -1,0 +1,222 @@
+package run
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hamzahraihan/gauntlet/internal/model"
+	"github.com/hamzahraihan/gauntlet/internal/sandbox"
+	"github.com/hamzahraihan/gauntlet/internal/store"
+	"github.com/hamzahraihan/gauntlet/internal/suite"
+	"github.com/hamzahraihan/gauntlet/internal/workspace"
+)
+
+// TestRunHelperAgent is the fake agent: when the profile starts this test
+// binary with GAUNTLET_RUN_AGENT=1, it edits the checkout and exits.
+func TestRunHelperAgent(t *testing.T) {
+	if os.Getenv("GAUNTLET_RUN_AGENT") != "1" {
+		return
+	}
+	if os.Getenv("GAUNTLET_RUN_MODE") == "fix" {
+		if err := os.WriteFile("main.go", []byte("package main\n\n// fixed\n"), 0o644); err != nil {
+			os.Exit(9)
+		}
+	}
+	os.Exit(0)
+}
+
+func TestExecuteRunsSuitePersistsAndRenders(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	mustGitInit(t, repo)
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := model.Task{
+		Schema:    1,
+		ID:        "fix-it",
+		Repo:      repo,
+		Commit:    headCommit(t, repo),
+		Prompt:    "make it fixed",
+		Success:   model.Step{Command: "git grep -q fixed -- main.go", Timeout: 30 * time.Second},
+		Protected: []string{"**/*_test.go"},
+		Budgets:   model.Budgets{WallTime: 30 * time.Second},
+	}
+	s := &suite.Suite{Name: "smoke", Entries: []suite.Entry{{Task: task, SpecHash: "spec-hash"}}}
+	profile := model.Profile{
+		Name:    "fake",
+		Agent:   "test-binary",
+		Command: `"` + exe + `" -test.run=TestRunHelperAgent "{{prompt_file}}"`,
+		Env:     []string{"GAUNTLET_RUN_AGENT=1", "GAUNTLET_RUN_MODE=fix"},
+	}
+
+	st, err := store.Open(filepath.Join(root, "gauntlet.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	fixed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	res, err := Execute(context.Background(), Request{
+		Suite:         s,
+		Profiles:      []model.Profile{profile},
+		Trials:        2,
+		Parallel:      2,
+		Store:         st,
+		Workspace:     workspace.Git(),
+		Sandbox:       sandbox.None(),
+		ArtifactsRoot: filepath.Join(root, "runs"),
+		CacheDir:      filepath.Join(root, "cache"),
+		Now:           func() time.Time { return fixed },
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	if res.Manifest.Status != model.RunCompleted {
+		t.Errorf("status = %s", res.Manifest.Status)
+	}
+	if !strings.HasPrefix(res.Manifest.ID, "20260102T030405-") {
+		t.Errorf("run id = %q", res.Manifest.ID)
+	}
+	if len(res.Trials) != 2 {
+		t.Fatalf("trials = %d", len(res.Trials))
+	}
+	for _, tr := range res.Trials {
+		if tr.Outcome != model.Passed {
+			t.Errorf("trial outcome = %s, reason = %s", tr.Outcome, tr.Reason)
+		}
+		if tr.Workspace != model.WorkspaceGitWorktree || tr.Sandbox != model.SandboxNone {
+			t.Errorf("facts = %s/%s", tr.Workspace, tr.Sandbox)
+		}
+	}
+	if len(res.Cells) != 1 {
+		t.Fatalf("cells = %d", len(res.Cells))
+	}
+	cell := res.Cells[0]
+	if cell.Ran != 2 || cell.Passed != 2 || cell.PassRate != 1 || !cell.Insufficient {
+		t.Errorf("cell = %+v", cell)
+	}
+
+	runDir := filepath.Join(root, "runs", res.Manifest.ID)
+	manifestBytes, err := os.ReadFile(filepath.Join(runDir, "run.json"))
+	if err != nil {
+		t.Fatalf("run.json: %v", err)
+	}
+	var written model.RunManifest
+	if err := json.Unmarshal(manifestBytes, &written); err != nil {
+		t.Fatalf("run.json is not JSON: %v", err)
+	}
+	if written.Status != model.RunCompleted || len(written.Tasks) != 1 || len(written.Profiles) != 1 {
+		t.Errorf("manifest = %+v", written)
+	}
+	if strings.Contains(string(manifestBytes), "fake=1") {
+		t.Error("manifest leaked an environment value")
+	}
+	md, err := os.ReadFile(filepath.Join(runDir, "report.md"))
+	if err != nil {
+		t.Fatalf("report.md: %v", err)
+	}
+	if !strings.Contains(string(md), "fix-it") || !strings.Contains(string(md), "insufficient trials") {
+		t.Errorf("report.md = %s", md)
+	}
+
+	loaded, err := st.Load(context.Background(), res.Manifest.ID)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(loaded.Trials) != 2 {
+		t.Errorf("stored trials = %d", len(loaded.Trials))
+	}
+}
+
+// Relative artifact and cache paths used to break the run: git resolves them
+// from the -C directory, so checkouts landed inside the cache repo. The run
+// boundary now makes both absolute.
+func TestExecuteAcceptsRelativePaths(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	mustGitInit(t, repo)
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := model.Task{
+		Schema:  1,
+		ID:      "relative",
+		Repo:    repo,
+		Commit:  headCommit(t, repo),
+		Prompt:  "make it fixed",
+		Success: model.Step{Command: "git grep -q fixed -- main.go", Timeout: 30 * time.Second},
+		Budgets: model.Budgets{WallTime: 30 * time.Second},
+	}
+	st, err := store.Open(filepath.Join(root, "gauntlet.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	t.Chdir(root)
+	res, err := Execute(context.Background(), Request{
+		Suite:         &suite.Suite{Name: "relative", Entries: []suite.Entry{{Task: task, SpecHash: "hash"}}},
+		Profiles:      []model.Profile{{Name: "fake", Agent: "test-binary", Command: `"` + exe + `" -test.run=TestRunHelperAgent "{{prompt_file}}"`, Env: []string{"GAUNTLET_RUN_AGENT=1", "GAUNTLET_RUN_MODE=fix"}}},
+		Trials:        1,
+		Parallel:      1,
+		Store:         st,
+		Workspace:     workspace.Git(),
+		Sandbox:       sandbox.None(),
+		ArtifactsRoot: "runs",
+		CacheDir:      "cache",
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if len(res.Trials) != 1 || res.Trials[0].Outcome != model.Passed {
+		t.Fatalf("trials = %+v", res.Trials)
+	}
+	if _, err := os.Stat(filepath.Join(root, "runs", res.Manifest.ID, "run.json")); err != nil {
+		t.Errorf("run.json is not under the relative artifacts root: %v", err)
+	}
+}
+
+func mustGitInit(t *testing.T, dir string) {
+	t.Helper()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main_test.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "-A")
+	run("-c", "user.name=gauntlet", "-c", "user.email=gauntlet@example.com", "commit", "-m", "init")
+}
+
+func headCommit(t *testing.T, repo string) string {
+	t.Helper()
+	out, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatalf("rev-parse: %v", err)
+	}
+	return strings.TrimSpace(string(out))
+}
