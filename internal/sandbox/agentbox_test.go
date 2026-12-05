@@ -3,6 +3,9 @@ package sandbox
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/hamzahraihan/gauntlet/internal/proc"
 )
 
 func TestParseAgentboxRebuildsOutputAndExit(t *testing.T) {
@@ -82,5 +85,23 @@ func TestParseAgentboxKeepsUnparseableOutput(t *testing.T) {
 	}
 	if p.Stdout != "not jsonl" || p.ExitCode != 9 {
 		t.Errorf("Stdout = %q, ExitCode = %d", p.Stdout, p.ExitCode)
+	}
+}
+func TestAgentboxArgvStartsWithBinary(t *testing.T) {
+	r := agentboxRunner{bin: "agentbox-test"}
+	argv := r.argv(proc.Spec{Command: "true", Dir: "/tmp/x", Timeout: 5 * time.Second})
+	want := []string{"agentbox-test", "run", "--project", "/tmp/x", "--json", "--timeout", "5", "--", "/bin/sh", "-c", "true"}
+	if strings.Join(argv, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("argv = %q, want %q", argv, want)
+	}
+}
+
+func TestAgentboxArgvOmitsTimeoutWhenZero(t *testing.T) {
+	r := agentboxRunner{bin: "agentbox-test"}
+	argv := r.argv(proc.Spec{Command: "true", Dir: "/tmp/x"})
+	for _, arg := range argv {
+		if arg == "--timeout" {
+			t.Fatalf("argv = %q, want no --timeout", argv)
+		}
 	}
 }

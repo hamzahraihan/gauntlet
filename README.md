@@ -12,9 +12,9 @@ It answers three questions with data instead of gut feeling:
 
 ## Status
 
-v1 is functional: `init`, `validate`, `run`, `report`, `baseline` and `compare` work end to end on Windows. Linux support is implemented and unit-tested, but agentbox could not be exercised on this machine (see [Degraded runs](#degraded-runs)). The example below is a real run, not a mock.
+v1 is functional: `init`, `validate`, `run`, `report`, `baseline` and `compare` work end to end on Windows. The agentbox runner was verified in WSL2 with a no-network probe (see [Degraded runs](#degraded-runs)); Antakarsa is not installed, so workspace management still falls back to plain git worktrees. The example below is a real run, not a mock.
 
-Not done yet: hosted dashboard, LLM-as-judge scoring, and live agentbox/Antakarsa verification on this machine (see [Degraded runs](#degraded-runs)).
+Not done yet: hosted dashboard, LLM-as-judge scoring, Antakarsa integration, and full hosted-model trials inside the sandbox.
 
 ## Quick start
 
@@ -125,6 +125,8 @@ Two independent facts are recorded on the run manifest and every trial, and show
 - `sandbox: agentbox | none` — whether the agent ran confined.
 
 Missing providers degrade with a warning; `--require-sandbox` turns either degradation into a hard failure. agentbox is Linux-only (bubblewrap + Landlock), so native Windows runs are recorded as `sandbox: none`. Violations are data and only fail a trial under `--strict`, because agentbox's denial feed is incomplete.
+
+The agentbox runner was verified in WSL2 (Ubuntu 24.04, agentbox 0.1.0). A probe run recorded `workspace: git-worktree`, `sandbox: agentbox`; the command executed inside the sandbox and the trial passed on exit 0. A second probe tried to write outside the project: nothing reached the host, and agentbox emitted no violation event for the attempt — the incomplete-feed caveat is real, not theoretical. Two limits remain: Antakarsa is not installed here, so the workspace is still a plain git worktree, and Gauntlet does not yet pass agentbox's `--net` mode, so a real agent trial inside the sandbox also needs Go or Node in WSL and a network path to the model API.
 
 ## Tracing
 

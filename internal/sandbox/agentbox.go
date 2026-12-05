@@ -39,13 +39,7 @@ func (r agentboxRunner) Run(ctx context.Context, spec proc.Spec) (Result, error)
 		return Result{Result: proc.Result{ExitCode: -1}}, errors.New("empty command")
 	}
 
-	args := []string{"run", "--project", spec.Dir, "--json"}
-	if spec.Timeout > 0 {
-		// Let agentbox enforce the wall clock so it can report timed_out in its
-		// own event stream; our kill is a backstop only.
-		args = append(args, "--timeout", strconv.Itoa(int(math.Ceil(spec.Timeout.Seconds()))))
-	}
-	args = append(args, "--", "/bin/sh", "-c", spec.Command)
+	args := r.argv(spec)
 
 	runSpec := spec
 	if spec.Timeout > 0 {
@@ -73,6 +67,18 @@ func (r agentboxRunner) Run(ctx context.Context, spec proc.Spec) (Result, error)
 		Limits:      parsed.Limits,
 		SetupFailed: parsed.SetupFailed,
 	}, nil
+}
+
+// argv is the full agentbox invocation. argv[0] is the binary itself, because
+// RunArgv executes it directly rather than through a shell.
+func (r agentboxRunner) argv(spec proc.Spec) []string {
+	args := []string{r.bin, "run", "--project", spec.Dir, "--json"}
+	if spec.Timeout > 0 {
+		// Let agentbox enforce the wall clock so it can report timed_out in its
+		// own event stream; our kill is a backstop only.
+		args = append(args, "--timeout", strconv.Itoa(int(math.Ceil(spec.Timeout.Seconds()))))
+	}
+	return append(args, "--", "/bin/sh", "-c", spec.Command)
 }
 
 type agentboxEvent struct {
