@@ -1,0 +1,21 @@
+schema: 1
+id: runewidth-neutral-width
+repo: https://github.com/mattn/go-runewidth
+commit: c9bd7d1b27861f3068ba9182eb78d14a3282bdd8
+prompt: >-
+  With the default condition (EastAsianWidth off), neutral-width symbols such as
+  the smiley, card suit and musical note characters are reported as 2 cells wide
+  instead of 1, and StringWidth of the ZWJ rainbow-flag sequence returns 2
+  instead of 1. `go test ./...` fails in TestRuneWidth and TestZeroWidthJoiner.
+  Fix the width calculation without changing tests.
+setup:
+  command: "go mod download"
+  timeout: 120s
+success:
+  command: "go test -count=1 ./..."
+  timeout: 120s
+protected:
+  - "**/*_test.go"
+budgets:
+  wall_time: 8m
+tags: [go, bugfix, unicode]

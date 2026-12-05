@@ -1,0 +1,21 @@
+schema: 1
+id: gjson-invalid-utf8
+repo: https://github.com/tidwall/gjson
+commit: 5fc5c040631eee7c7ea89d695b70c25d508c6f61
+prompt: >-
+  On Go 1.27, gjson's string encoder no longer agrees with encoding/json: for
+  input containing invalid UTF-8 bytes, String() emits the six-character escape
+  sequence for U+FFFD while the standard library emits the raw replacement
+  bytes. TestJSONString fails; make gjson's JSON string output byte-identical to
+  encoding/json for invalid code points. Do not change tests.
+setup:
+  command: "go mod download"
+  timeout: 120s
+success:
+  command: "go test -count=1 ./..."
+  timeout: 180s
+protected:
+  - "**/*_test.go"
+budgets:
+  wall_time: 8m
+tags: [go, bugfix, json]

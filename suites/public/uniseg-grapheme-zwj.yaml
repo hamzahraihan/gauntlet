@@ -1,0 +1,20 @@
+schema: 1
+id: uniseg-grapheme-zwj
+repo: https://github.com/rivo/uniseg
+commit: 26f886269c94fc4a29e131237bbb2288a1257126
+prompt: >-
+  Grapheme segmentation breaks when an emoji ZWJ sequence immediately follows a
+  control character. For a tab followed by the rainbow-flag sequence, the
+  iterator yields a single cluster that stops after three code points instead of
+  the tab plus the full four-code-point cluster; the tab, flag, tab string
+  should yield three clusters. `go test ./...` fails in TestSimple cases 20 and
+  21. Fix the segmentation without changing tests.
+success:
+  command: "go test -count=1 ./..."
+  timeout: 120s
+protected:
+  - "**/*_test.go"
+  - "**/*.txt"
+budgets:
+  wall_time: 8m
+tags: [go, bugfix, unicode]

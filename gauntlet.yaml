@@ -7,10 +7,16 @@ defaults:
 # Both profiles invoke OpenCode; they differ only in the model, which is exactly
 # the question this run answers. --auto is required for non-interactive runs;
 # --file attaches the task prompt that gauntlet wrote outside the checkout.
+#
+# --agent build pins the stock agent: a user-level agent plugin can override the
+# model for its own agents and fall back to a different model mid-session, which
+# would silently invalidate a model comparison. --standalone gives each trial a
+# private server so parallel trials cannot contend in one background service,
+# and --archived keeps scripted sessions out of the session list.
 profiles:
   - name: deepseek-flash
     agent: opencode
-    command: 'opencode run --model opencode/deepseek-v4.1-flash-free --auto --file "{{prompt_file}}" "Complete the task in the attached file. Work in the current repository."'
+    command: 'opencode run --standalone --archived --agent build --model opencode/deepseek-v4.1-flash-free --auto --file "{{prompt_file}}" "Complete the task in the attached file. Work in the current repository."'
   - name: flint
     agent: opencode
-    command: 'opencode run --model opencode/flint-40b-free --auto --file "{{prompt_file}}" "Complete the task in the attached file. Work in the current repository."'
+    command: 'opencode run --standalone --archived --agent build --model opencode/flint-40b-free --auto --file "{{prompt_file}}" "Complete the task in the attached file. Work in the current repository."'
