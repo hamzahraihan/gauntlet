@@ -12,7 +12,7 @@ It answers three questions with data instead of gut feeling:
 
 ## Status
 
-v1 is functional: `init`, `validate`, `run`, `report`, `baseline` and `compare` work end to end on Windows and Linux. The example below is a real run, not a mock.
+v1 is functional: `init`, `validate`, `run`, `report`, `baseline` and `compare` work end to end on Windows. Linux support is implemented and unit-tested, but agentbox could not be exercised on this machine (see [Degraded runs](#degraded-runs)). The example below is a real run, not a mock.
 
 Not done yet: hosted dashboard, LLM-as-judge scoring, and live agentbox/Antakarsa verification on this machine (see [Degraded runs](#degraded-runs)).
 
@@ -24,6 +24,7 @@ go build -o gauntlet ./cmd/gauntlet
 ./gauntlet init                    # gauntlet.yaml + suites/
 ./gauntlet validate --deep         # reject tasks that already pass
 ./gauntlet run fixtures --trials 3 --parallel 2
+./gauntlet run public   --trials 3 --parallel 2
 ./gauntlet report                  # latest run
 ```
 
@@ -51,12 +52,16 @@ A profile is one non-interactive way of invoking an agent:
 
 ```yaml
 profiles:
-  - name: deepseek-flash
+  - name: deepseek-100m
     agent: opencode
-    command: 'opencode run --model opencode/deepseek-v4.1-flash-free --auto --file "{{prompt_file}}" "Complete the task in the attached file."'
+    command: 'opencode run --standalone --archived --agent build --model 100millionseek/deepseek-v4.1-flash-free --auto --file "{{prompt_file}}" "Complete the task in the attached file."'
 ```
 
 Gauntlet substitutes `{{prompt_file}}` and `{{workdir}}`, spawns the command, and treats process exit as completion. Add a second profile with a different model to compare them.
+
+The three OpenCode flags matter for a fair comparison. `--agent build` pins the stock agent: a user-level agent plugin can give its own agents a different model and fall back to another model mid-session, which would silently invalidate a model comparison. `--standalone` gives each trial a private server so parallel trials cannot contend in one shared background service, and `--archived` keeps scripted sessions out of the session list.
+
+Free-tier quota is per provider and can disappear. When a model's allowance runs out, OpenCode exits almost immediately with `Error: Free usage limit reached`; Gauntlet scores that process as `failed`, because the agent did not complete the task. Read the trial's `agent.log` before blaming the model, and keep more than one profile with live quota in `gauntlet.yaml`.
 
 ## How scoring works
 
@@ -70,24 +75,41 @@ Cost and tokens are recorded only when the agent reports them. Unknown is `n/a`,
 
 ## Example results
 
-Real run on 2026-12-04, Windows 11, both profiles OpenCode with free hosted models. Two self-owned fixture tasks, three trials each:
+### Fixtures
+
+Real run on 2026-12-05, Windows 11, both profiles OpenCode with free hosted models. Two self-owned fixture tasks, three trials each:
 
 ```
 TASK            PROFILE         PASS  RATE  95% CI       N  NOT_RUN  AGENT      COST  DIFF  VIOL
-go-empty-input  deepseek-flash  3/3   100%  [44%, 100%]  3  0        52.967s    n/a   1     0
-go-empty-input  flint           2/3   67%   [21%, 94%]   3  0        3m15.356s  n/a   1     0
-ts-fifo-queue   deepseek-flash  3/3   100%  [44%, 100%]  3  0        1m3.476s   n/a   1     0
-ts-fifo-queue   flint           3/3   100%  [45%, 100%]  3  0        45.141s    n/a   1     0
+go-empty-input  deepseek-flash  3/3   100%  [44%, 100%]  3  0        1m3.512s   n/a   1     0
+go-empty-input  flint           3/3   100%  [44%, 100%]  3  0        1m42.976s  n/a   1     0
+ts-fifo-queue   deepseek-flash  3/3   100%  [44%, 100%]  3  0        59.104s    n/a   1     0
+ts-fifo-queue   flint           3/3   100%  [44%, 100%]  3  0        1m0.668s   n/a   1     0
 
-outcomes: passed 11, failed 0, timeout 1, budget_exceeded 0, tampered 0, not_run 0
+outcomes: passed 12, failed 0, timeout 0, budget_exceeded 0, tampered 0, not_run 0
 ```
 
-The flint failure on `go-empty-input` was a wall-clock timeout, not a wrong fix; it is scored as `timeout` and counted in N. Three trials cannot separate 2/3 from 3/3 with confidence, which is why the interval is printed beside the rate.
+Both models solved both fixtures in every trial, so this run does not separate them; it establishes that the harness and profiles work end to end. Three trials cannot separate 3/3 from 2/3 with confidence, which is why the interval is printed beside the rate. An earlier run without the pinned agent produced timeouts after the local agent plugin switched models mid-session; those numbers were discarded rather than published. The profile names are the ones recorded in that run; the checked-in config has since moved to the free models that still had quota.
+
+### Public tasks
+
+Three tasks from small MIT-licensed repositories — `rivo/uniseg`, `mattn/go-runewidth` and `tidwall/gjson` — each pinned to a full SHA that is red before the agent runs and green after a source-only fix. `validate --deep` rejects them if they are not red. Run on 2026-12-05 with the `deepseek-100m` profile:
+
+```
+TASK                     PROFILE        PASS  RATE  95% CI      N  NOT_RUN  AGENT      COST  DIFF  VIOL
+gjson-invalid-utf8       deepseek-100m  0/3   0%    [0%, 56%]   3  0        8m0.438s   n/a   1     0
+runewidth-neutral-width  deepseek-100m  1/3   33%   [6%, 79%]   3  0        7m42.813s  n/a   1     0
+uniseg-grapheme-zwj      deepseek-100m  2/3   67%   [21%, 94%]  3  0        6m51.022s  n/a   1     0
+
+outcomes: passed 3, failed 0, timeout 6, budget_exceeded 0, tampered 0, not_run 0
+```
+
+Six of the nine trials hit the eight-minute wall-clock budget. In the trials inspected, the agent had already produced a passing `go test ./...` before it was killed, so these timeouts measure provider throughput, not wrong fixes. Gauntlet does not award a pass until the agent exits and the success command runs, which is why they are scored `timeout` and counted in N. A slower provider makes budget pressure visible instead of hiding it.
 
 ## Baselines and regressions
 
 ```sh
-./gauntlet baseline set 20261204T185348-303916
+./gauntlet baseline set 20261205T093852-916da9
 ./gauntlet compare 20261205T090000-abcdef
 ```
 
