@@ -1,0 +1,43 @@
+{
+  "id": "20261205T093852-916da9",
+  "suite": "fixtures",
+  "started_at": "2026-12-05T09:38:52.5241662+07:00",
+  "finished_at": "2026-12-05T09:51:26.3536871+07:00",
+  "status": "completed",
+  "gauntlet_version": "(devel)",
+  "go_version": "go1.27.1",
+  "os": "windows",
+  "arch": "amd64",
+  "git_version": "2.49.0.windows.1",
+  "workspace": "git-worktree",
+  "sandbox": "none",
+  "trials": 3,
+  "parallel": 2,
+  "config_hash": "3855025434d37846b4740cc6e2f5b57b6e910ed06fe644c5a73c7e8b063c8618",
+  "tasks": [
+    {
+      "id": "go-empty-input",
+      "repo": "https://github.com/hamzahraihan/gauntlet-fixtures",
+      "commit": "0d85c7e16f0f912a2b5597ec2bad65ca998c2ff5",
+      "spec_hash": "b08c9362ce421e031166eada6adf4d7db63724ac09dd5cd0dfd8e5d1e0ea2f1f"
+    },
+    {
+      "id": "ts-fifo-queue",
+      "repo": "https://github.com/hamzahraihan/gauntlet-fixtures",
+      "commit": "0d85c7e16f0f912a2b5597ec2bad65ca998c2ff5",
+      "spec_hash": "cd91a0edd00c1ec1e90f31a26f034db1ba483b3faa712606776dbca053d14670"
+    }
+  ],
+  "profiles": [
+    {
+      "name": "deepseek-flash",
+      "agent": "opencode",
+      "command": "opencode run --standalone --archived --agent build --model opencode/deepseek-v4.1-flash-free --auto --file \"{{prompt_file}}\" \"Complete the task in the attached file. Work in the current repository.\""
+    },
+    {
+      "name": "flint",
+      "agent": "opencode",
+      "command": "opencode run --standalone --archived --agent build --model opencode/flint-40b-free --auto --file \"{{prompt_file}}\" \"Complete the task in the attached file. Work in the current repository.\""
+    }
+  ]
+}

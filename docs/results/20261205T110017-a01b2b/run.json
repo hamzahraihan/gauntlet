@@ -1,0 +1,44 @@
+{
+  "id": "20261205T110017-a01b2b",
+  "suite": "public",
+  "started_at": "2026-12-05T11:00:17.7772749+07:00",
+  "finished_at": "2026-12-05T11:37:58.5179321+07:00",
+  "status": "completed",
+  "gauntlet_version": "(devel)",
+  "go_version": "go1.27.1",
+  "os": "windows",
+  "arch": "amd64",
+  "git_version": "2.49.0.windows.1",
+  "workspace": "git-worktree",
+  "sandbox": "none",
+  "trials": 3,
+  "parallel": 2,
+  "config_hash": "65c426f10bca9e7403a8ac76da8a1ce28ad47bcf688766c22974d01c7efb61c6",
+  "tasks": [
+    {
+      "id": "gjson-invalid-utf8",
+      "repo": "https://github.com/tidwall/gjson",
+      "commit": "5fc5c040631eee7c7ea89d695b70c25d508c6f61",
+      "spec_hash": "28e82b14b5969cfbfc7b9bc744c6256346030abb989f4be7a3307373b7d5a778"
+    },
+    {
+      "id": "runewidth-neutral-width",
+      "repo": "https://github.com/mattn/go-runewidth",
+      "commit": "c9bd7d1b27861f3068ba9182eb78d14a3282bdd8",
+      "spec_hash": "d65a57bcf881764c09fe28928d53245bc426d249687a3e6d37444ea5baa970d3"
+    },
+    {
+      "id": "uniseg-grapheme-zwj",
+      "repo": "https://github.com/rivo/uniseg",
+      "commit": "26f886269c94fc4a29e131237bbb2288a1257126",
+      "spec_hash": "77fb917476df0df75fedc039f7fd82a929036122608f6af21316afaef4fe04fa"
+    }
+  ],
+  "profiles": [
+    {
+      "name": "deepseek-100m",
+      "agent": "opencode",
+      "command": "opencode run --standalone --archived --agent build --model 100millionseek/deepseek-v4.1-flash-free --auto --file \"{{prompt_file}}\" \"Complete the task in the attached file. Work in the current repository.\""
+    }
+  ]
+}

@@ -106,6 +106,8 @@ outcomes: passed 3, failed 0, timeout 6, budget_exceeded 0, tampered 0, not_run 
 
 Six of the nine trials hit the eight-minute wall-clock budget. In the trials inspected, the agent had already produced a passing `go test ./...` before it was killed, so these timeouts measure provider throughput, not wrong fixes. Gauntlet does not award a pass until the agent exits and the success command runs, which is why they are scored `timeout` and counted in N. A slower provider makes budget pressure visible instead of hiding it.
 
+Manifests and generated reports for both runs are in [`docs/results/`](docs/results/).
+
 ## Baselines and regressions
 
 ```sh
