@@ -56,10 +56,9 @@ func headOf(t *testing.T, dir string) string {
 	return runGit(t, dir, "rev-parse", "HEAD")
 }
 
-func isDetached(t *testing.T, dir string) bool {
+func headBranch(t *testing.T, dir string) string {
 	t.Helper()
-	cmd := exec.Command("git", "-C", dir, "symbolic-ref", "-q", "HEAD")
-	return cmd.Run() != nil
+	return runGit(t, dir, "rev-parse", "--abbrev-ref", "HEAD")
 }
 
 // fileURL turns a local path into a file:// URL, with percent-encoding so
@@ -95,8 +94,8 @@ func TestPrepareLocalTwiceUsesSameCache(t *testing.T) {
 	if got := headOf(t, first); got != commit {
 		t.Errorf("cache HEAD = %q, want %q", got, commit)
 	}
-	if !isDetached(t, first) {
-		t.Error("cache HEAD is not detached")
+	if got := headBranch(t, first); got != baseBranch {
+		t.Errorf("cache branch = %q, want %q", got, baseBranch)
 	}
 }
 
@@ -205,8 +204,8 @@ func TestPrepareRemoteFileURLAndReuse(t *testing.T) {
 	if got := headOf(t, first); got != commit {
 		t.Errorf("cache HEAD = %q, want %q", got, commit)
 	}
-	if !isDetached(t, first) {
-		t.Error("cache HEAD is not detached")
+	if got := headBranch(t, first); got != baseBranch {
+		t.Errorf("cache branch = %q, want %q", got, baseBranch)
 	}
 
 	// Second prepare is online, so it fetches and then verifies the commit.

@@ -2,9 +2,12 @@
 // from.
 //
 // A local source repository is never mutated: the commit is verified in place
-// and then hardlink-cloned into the cache. Every cache is detached exactly on
-// the requested commit, and its name includes the commit, so preparing two
-// commits of one repository never shares a cache.
+// and then hardlink-cloned into the cache. Every cache is parked on a dedicated
+// local branch whose HEAD is exactly the requested commit, and its name includes
+// the commit, so preparing two commits of one repository never shares a cache.
+// A branch (rather than a detached HEAD) is required by workspace providers
+// that derive a worktree's base from the cache's current branch, such as
+// Antakarsa; see docs/decisions/0007-cache-base-branch.md.
 package source
 
 import (
@@ -20,6 +23,8 @@ import (
 	"regexp"
 	"strings"
 )
+
+const baseBranch = "gauntlet-base"
 
 var (
 	commitPattern = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
@@ -38,8 +43,9 @@ func New(cacheDir string, offline bool) *Resolver {
 	return &Resolver{CacheDir: cacheDir, Offline: offline}
 }
 
-// Prepare returns a cache directory with HEAD detached at commit. It may clone
-// on first use; for a local repo it never checks out or fetches in the source.
+// Prepare returns a cache directory on branch gauntlet-base with HEAD at commit.
+// It may clone on first use; for a local repo it never checks out or fetches in
+// the source.
 func (r *Resolver) Prepare(ctx context.Context, repo, commit string) (string, error) {
 	if strings.TrimSpace(repo) == "" {
 		return "", fmt.Errorf("source: repo is required")
@@ -90,7 +96,7 @@ func (r *Resolver) prepareLocal(ctx context.Context, repo, commit string) (strin
 	dir := filepath.Join(r.CacheDir, fmt.Sprintf("local-%s@%s", localKey(src), commit[:12]))
 	if info, err := os.Stat(dir); err == nil && info.IsDir() {
 		if verifyCommit(ctx, dir, commit, repo) == nil {
-			if err := checkoutDetached(ctx, dir, commit); err != nil {
+			if err := parkAtCommit(ctx, dir, commit); err != nil {
 				return "", err
 			}
 			return dir, nil
@@ -106,7 +112,7 @@ func (r *Resolver) prepareLocal(ctx context.Context, repo, commit string) (strin
 	if err := cloneNoCheckout(ctx, src, dir); err != nil {
 		return "", err
 	}
-	if err := checkoutDetached(ctx, dir, commit); err != nil {
+	if err := parkAtCommit(ctx, dir, commit); err != nil {
 		return "", err
 	}
 	return dir, nil
@@ -133,7 +139,7 @@ func (r *Resolver) prepareRemote(ctx context.Context, repo, commit string) (stri
 		if err := cloneNoCheckout(ctx, repo, dir); err != nil {
 			return "", err
 		}
-		if err := checkoutDetached(ctx, dir, commit); err != nil {
+		if err := parkAtCommit(ctx, dir, commit); err != nil {
 			return "", err
 		}
 		return dir, nil
@@ -150,7 +156,7 @@ func (r *Resolver) prepareRemote(ctx context.Context, repo, commit string) (stri
 	if err := verifyCommit(ctx, dir, commit, repo); err != nil {
 		return "", err
 	}
-	if err := checkoutDetached(ctx, dir, commit); err != nil {
+	if err := parkAtCommit(ctx, dir, commit); err != nil {
 		return "", err
 	}
 	return dir, nil
@@ -224,10 +230,13 @@ func fetch(ctx context.Context, dir string) error {
 	return nil
 }
 
-func checkoutDetached(ctx context.Context, dir, commit string) error {
-	// --force makes reuse reliable: the cache may carry leftovers from an
-	// interrupted preparation.
-	cmd := exec.CommandContext(ctx, "git", "-C", dir, "checkout", "--detach", "--force", commit)
+// parkAtCommit checks out a dedicated local branch pointing at commit. The
+// cache is never the tree an agent edits — worktrees branch from it — so a
+// branch is safe here and lets providers that read the current branch create
+// those worktrees. -B makes reuse reliable: it resets the branch even if a
+// previous preparation left it somewhere else, and --force discards leftovers.
+func parkAtCommit(ctx context.Context, dir, commit string) error {
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "checkout", "--force", "-B", baseBranch, commit)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("source: checkout %s in %s: %v: %s", commit, dir, err, strings.TrimSpace(string(out)))
