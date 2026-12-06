@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hamzahraihan/gauntlet/internal/model"
 	"github.com/hamzahraihan/gauntlet/internal/proc"
 )
 
@@ -90,9 +91,48 @@ func TestParseAgentboxKeepsUnparseableOutput(t *testing.T) {
 func TestAgentboxArgvStartsWithBinary(t *testing.T) {
 	r := agentboxRunner{bin: "agentbox-test"}
 	argv := r.argv(proc.Spec{Command: "true", Dir: "/tmp/x", Timeout: 5 * time.Second})
-	want := []string{"agentbox-test", "run", "--project", "/tmp/x", "--json", "--timeout", "5", "--", "/bin/sh", "-c", "true"}
+	want := []string{"agentbox-test", "run", "--project", "/tmp/x", "--json", "--net", "off", "--timeout", "5", "--", "/bin/sh", "-c", "true"}
 	if strings.Join(argv, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("argv = %q, want %q", argv, want)
+	}
+}
+
+func TestAgentboxArgvPassesNetMode(t *testing.T) {
+	for _, mode := range []model.SandboxNet{
+		model.SandboxNetOff, model.SandboxNetOn, model.SandboxNetInstall, model.SandboxNetProxy,
+	} {
+		r := agentboxRunner{bin: "agentbox-test", net: mode}
+		argv := r.argv(proc.Spec{Command: "true", Dir: "/tmp/x"})
+		want := []string{"agentbox-test", "run", "--project", "/tmp/x", "--json", "--net", string(mode), "--", "/bin/sh", "-c", "true"}
+		if strings.Join(argv, "\x00") != strings.Join(want, "\x00") {
+			t.Errorf("mode %s: argv = %q, want %q", mode, argv, want)
+		}
+		if got := r.Network(); got != mode {
+			t.Errorf("mode %s: Network() = %s", mode, got)
+		}
+	}
+}
+
+// An unrecognised mode must fail closed to off, never reach agentbox as-is.
+func TestAgentboxWithNetFailsClosed(t *testing.T) {
+	for _, mode := range []model.SandboxNet{"", "unrestricted", "ON"} {
+		r, ok := AgentboxWithNet(mode).(agentboxRunner)
+		if !ok {
+			t.Fatalf("AgentboxWithNet(%q) is %T, want agentboxRunner", mode, AgentboxWithNet(mode))
+		}
+		if got := r.Network(); got != model.SandboxNetOff {
+			t.Errorf("AgentboxWithNet(%q).Network() = %s, want off", mode, got)
+		}
+		argv := r.argv(proc.Spec{Command: "true", Dir: "/tmp/x"})
+		if !strings.Contains(strings.Join(argv, " "), "--net off") {
+			t.Errorf("AgentboxWithNet(%q) argv = %q, want --net off", mode, argv)
+		}
+	}
+	if got := Agentbox().Network(); got != model.SandboxNetOff {
+		t.Errorf("Agentbox().Network() = %s, want off", got)
+	}
+	if got := None().Network(); got != "" {
+		t.Errorf("None().Network() = %q, want empty", got)
 	}
 }
 

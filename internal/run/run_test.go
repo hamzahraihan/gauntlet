@@ -138,6 +138,43 @@ func TestExecuteRunsSuitePersistsAndRenders(t *testing.T) {
 	}
 }
 
+// The network mode is a recorded fact of the run: agentbox runs carry the
+// mode argv used, unconfined runs carry none (not a fake "off").
+func TestManifestRecordsSandboxNet(t *testing.T) {
+	req := Request{
+		Suite:     &suite.Suite{Name: "smoke", Entries: []suite.Entry{{Task: model.Task{ID: "t"}}}},
+		Profiles:  []model.Profile{{Name: "p"}},
+		Workspace: workspace.Git(),
+		Sandbox:   sandbox.AgentboxWithNet(model.SandboxNetProxy),
+	}
+	m := req.manifest("run-1", time.Time{})
+	if m.Sandbox != model.SandboxAgentbox || m.SandboxNet != model.SandboxNetProxy {
+		t.Errorf("manifest sandbox = %s net = %s, want agentbox/proxy", m.Sandbox, m.SandboxNet)
+	}
+	body, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"sandbox_net":"proxy"`) {
+		t.Errorf("run.json manifest missing sandbox_net: %s", body)
+	}
+
+	req.Sandbox = sandbox.Agentbox()
+	if got := req.manifest("run-2", time.Time{}).SandboxNet; got != model.SandboxNetOff {
+		t.Errorf("default agentbox net = %s, want off", got)
+	}
+
+	req.Sandbox = sandbox.None()
+	m = req.manifest("run-3", time.Time{})
+	if m.SandboxNet != "" {
+		t.Errorf("unconfined net = %q, want empty", m.SandboxNet)
+	}
+	body, _ = json.Marshal(m)
+	if strings.Contains(string(body), "sandbox_net") {
+		t.Errorf("unconfined manifest must omit sandbox_net: %s", body)
+	}
+}
+
 // Relative artifact and cache paths used to break the run: git resolves them
 // from the -C directory, so checkouts landed inside the cache repo. The run
 // boundary now makes both absolute.

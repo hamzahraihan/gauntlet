@@ -43,11 +43,14 @@ type RunManifest struct {
 	GitVersion      string        `json:"git_version"`
 	Workspace       WorkspaceKind `json:"workspace"`
 	Sandbox         SandboxKind   `json:"sandbox"`
-	Trials          int           `json:"trials"`
-	Parallel        int           `json:"parallel"`
-	ConfigHash      string        `json:"config_hash"`
-	Tasks           []TaskRef     `json:"tasks"`
-	Profiles        []ProfileRef  `json:"profiles"`
+	// SandboxNet is the agentbox --net mode for this run. Empty means not
+	// applicable (sandbox: none) or a manifest predating the field.
+	SandboxNet SandboxNet   `json:"sandbox_net,omitempty"`
+	Trials     int          `json:"trials"`
+	Parallel   int          `json:"parallel"`
+	ConfigHash string       `json:"config_hash"`
+	Tasks      []TaskRef    `json:"tasks"`
+	Profiles   []ProfileRef `json:"profiles"`
 }
 
 // CellScore is the aggregate of every trial of one profile on one task. The

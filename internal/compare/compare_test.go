@@ -251,3 +251,39 @@ func TestWarningOnlyDriftStaysClean(t *testing.T) {
 		t.Fatalf("Warnings = %v", rep.Warnings)
 	}
 }
+
+func TestSandboxNetDriftWarns(t *testing.T) {
+	cur := run("cur", "smoke", cell("t1", "p1", 3, 3))
+	cur.Manifest.Sandbox = model.SandboxAgentbox
+	cur.Manifest.SandboxNet = model.SandboxNetProxy
+	base := run("base", "smoke", cell("t1", "p1", 3, 3))
+	base.Manifest.Sandbox = model.SandboxAgentbox
+	// Baseline predates the field: under agentbox that meant off, so a
+	// proxy run must warn, and the verdict must stay clean.
+	rep, err := Compare(cur, base)
+	if err != nil {
+		t.Fatalf("Compare: %v", err)
+	}
+	if rep.ExitCode != 0 {
+		t.Fatalf("ExitCode = %d, want 0 (drift is a warning)\n%+v", rep.ExitCode, rep)
+	}
+	found := false
+	for _, w := range rep.Warnings {
+		if w == "sandbox net changed: off -> proxy" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("Warnings = %v, want sandbox net drift", rep.Warnings)
+	}
+
+	// Same effective mode warns about nothing.
+	base.Manifest.SandboxNet = model.SandboxNetProxy
+	rep, err = Compare(cur, base)
+	if err != nil {
+		t.Fatalf("Compare: %v", err)
+	}
+	if len(rep.Warnings) != 0 {
+		t.Fatalf("Warnings = %v, want none", rep.Warnings)
+	}
+}

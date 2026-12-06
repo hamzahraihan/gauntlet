@@ -20,11 +20,34 @@ import (
 // Agentbox confines the agent with bubblewrap and Landlock. It is Linux-only
 // (WSL2 is the development target), so on any other platform Available is
 // false and the caller records sandbox: none.
-func Agentbox() Runner { return agentboxRunner{bin: "agentbox"} }
+func Agentbox() Runner { return AgentboxWithNet(model.SandboxNetOff) }
 
-type agentboxRunner struct{ bin string }
+// AgentboxWithNet is Agentbox with an explicit network mode (see ADR 0006).
+// An empty or unrecognised mode fails closed to off: opening the network is
+// never a fallback. Callers that take the mode from a user still validate it
+// first so a typo is a clean error, not a silently offline agent.
+func AgentboxWithNet(net model.SandboxNet) Runner {
+	if !net.Valid() || net == "" {
+		net = model.SandboxNetOff
+	}
+	return agentboxRunner{bin: "agentbox", net: net}
+}
+
+type agentboxRunner struct {
+	bin string
+	net model.SandboxNet
+}
 
 func (agentboxRunner) Kind() model.SandboxKind { return model.SandboxAgentbox }
+
+// Network reports the mode argv will pass. A runner built by hand in tests
+// may leave net empty, which means off, agentbox's own default.
+func (r agentboxRunner) Network() model.SandboxNet {
+	if !r.net.Valid() || r.net == "" {
+		return model.SandboxNetOff
+	}
+	return r.net
+}
 
 func (r agentboxRunner) Available(ctx context.Context) bool {
 	if runtime.GOOS != "linux" {
@@ -72,7 +95,9 @@ func (r agentboxRunner) Run(ctx context.Context, spec proc.Spec) (Result, error)
 // argv is the full agentbox invocation. argv[0] is the binary itself, because
 // RunArgv executes it directly rather than through a shell.
 func (r agentboxRunner) argv(spec proc.Spec) []string {
-	args := []string{r.bin, "run", "--project", spec.Dir, "--json"}
+	// --net is always explicit, off included, so the recorded mode is the
+	// mode that ran even if agentbox's own default ever changes.
+	args := []string{r.bin, "run", "--project", spec.Dir, "--json", "--net", string(r.Network())}
 	if spec.Timeout > 0 {
 		// Let agentbox enforce the wall clock so it can report timed_out in its
 		// own event stream; our kill is a backstop only.

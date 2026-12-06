@@ -329,6 +329,12 @@ func (req Request) checkProviders(ctx context.Context) error {
 				ErrInvalid, req.Workspace.Kind(), req.Sandbox.Kind())
 		}
 	}
+	// A network mode only exists inside agentbox. Recording "proxy" for a
+	// run whose agent actually had the host network would be exactly the
+	// false assurance this project exists to avoid, so refuse it.
+	if n := req.Sandbox.Network(); n != "" && n != model.SandboxNetOff && req.Sandbox.Kind() != model.SandboxAgentbox {
+		return fmt.Errorf("%w: sandbox network mode %s needs agentbox (got %s)", ErrInvalid, n, req.Sandbox.Kind())
+	}
 	return nil
 }
 
@@ -379,6 +385,7 @@ func (req Request) manifest(id string, started time.Time) model.RunManifest {
 		GitVersion:      gitVersion(),
 		Workspace:       req.Workspace.Kind(),
 		Sandbox:         req.Sandbox.Kind(),
+		SandboxNet:      req.Sandbox.Network(),
 		Trials:          req.Trials,
 		Parallel:        req.Parallel,
 		ConfigHash:      req.ConfigHash,

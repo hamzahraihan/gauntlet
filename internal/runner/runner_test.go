@@ -197,6 +197,8 @@ type reportingSandbox struct{}
 
 func (reportingSandbox) Kind() model.SandboxKind { return model.SandboxAgentbox }
 
+func (reportingSandbox) Network() model.SandboxNet { return model.SandboxNetOff }
+
 func (reportingSandbox) Available(context.Context) bool { return true }
 
 func (reportingSandbox) Run(ctx context.Context, spec proc.Spec) (sandbox.Result, error) {

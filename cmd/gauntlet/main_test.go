@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"flag"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/hamzahraihan/gauntlet/internal/sandbox"
 )
 
 func TestReorderFlagsAcceptsSuiteBeforeFlags(t *testing.T) {
@@ -25,6 +30,53 @@ func TestReorderFlagsAcceptsSuiteBeforeFlags(t *testing.T) {
 		if got := reorderFlags(fs, c.in); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("reorderFlags(%v) = %v, want %v", c.in, got, c.want)
 		}
+	}
+}
+
+func TestRunRejectsUnknownSandboxNet(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"run", "smoke", "--sandbox-net", "bogus"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2; stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), `--sandbox-net "bogus" must be one of off, on, install, proxy`) {
+		t.Errorf("stderr = %q", errOut.String())
+	}
+}
+
+// A confined network mode without agentbox would silently run on the host
+// network, so the run is refused instead (exit 2).
+func TestRunSandboxNetWithoutAgentboxIsRejected(t *testing.T) {
+	if sandbox.Agentbox().Available(context.Background()) {
+		t.Skip("agentbox is available on this machine")
+	}
+	dir := t.TempDir()
+	t.Chdir(dir)
+	write(t, "gauntlet.yaml", `schema: 1
+profiles:
+  - name: fake
+    agent: fake
+    command: 'fake {{prompt_file}}'
+`)
+	write(t, "suites/smoke/task.yaml", `schema: 1
+id: task
+repo: `+dir+`
+commit: `+strings.Repeat("a", 40)+`
+prompt: "do it"
+success:
+  command: "exit 1"
+  timeout: 30s
+budgets:
+  wall_time: 1m
+`)
+
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"run", "smoke", "--sandbox-net", "proxy"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2; stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "--sandbox-net proxy needs agentbox") {
+		t.Errorf("stderr = %q", errOut.String())
 	}
 }
 

@@ -213,6 +213,9 @@ func driftWarnings(current, baseline model.RunManifest) []string {
 	if current.Sandbox != baseline.Sandbox {
 		out = append(out, fmt.Sprintf("sandbox changed: %s -> %s", baseline.Sandbox, current.Sandbox))
 	}
+	if bn, cn := effectiveNet(baseline), effectiveNet(current); bn != cn {
+		out = append(out, fmt.Sprintf("sandbox net changed: %s -> %s", bn, cn))
+	}
 	if current.GauntletVersion != baseline.GauntletVersion {
 		out = append(out, fmt.Sprintf("gauntlet version changed: %s -> %s", baseline.GauntletVersion, current.GauntletVersion))
 	}
@@ -230,6 +233,19 @@ func driftWarnings(current, baseline model.RunManifest) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// effectiveNet names a run's network mode for drift warnings. Manifests
+// written before the field existed are absent; under agentbox the agentbox
+// default then applied, which is off. Under sandbox: none there is no mode.
+func effectiveNet(m model.RunManifest) string {
+	if m.SandboxNet != "" {
+		return string(m.SandboxNet)
+	}
+	if m.Sandbox == model.SandboxAgentbox {
+		return string(model.SandboxNetOff)
+	}
+	return "none"
 }
 
 func shortHash(h string) string {

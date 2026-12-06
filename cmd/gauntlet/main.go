@@ -87,6 +87,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	trials := fs.Int("trials", 0, "trials per cell (default: config)")
 	parallel := fs.Int("parallel", 0, "parallel trials (default: config)")
 	requireSandbox := fs.Bool("require-sandbox", false, "fail if antakarsa and agentbox are not both in use")
+	sandboxNet := fs.String("sandbox-net", "", "agentbox network mode: off, on, install, proxy (default off)")
 	strict := fs.Bool("strict", false, "fail a trial that reports a safety violation")
 	offline := fs.Bool("offline", false, "never fetch repositories")
 	// The documented form is `run <suite> --flags`, but flag.Parse stops at
@@ -102,6 +103,11 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	suiteName := fs.Arg(0)
+	netMode := model.SandboxNet(*sandboxNet)
+	if !netMode.Valid() {
+		fmt.Fprintf(stderr, "run: --sandbox-net %q must be one of off, on, install, proxy\n", *sandboxNet)
+		return 2
+	}
 
 	cfg, err := config.Load(*configPath)
 	if err != nil {
@@ -142,10 +148,18 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "warning: antakarsa not found; workspace is git-worktree (degraded)")
 	}
 	sb := sandbox.None()
-	if a := sandbox.Agentbox(); a.Available(context.Background()) {
+	if a := sandbox.AgentboxWithNet(netMode); a.Available(context.Background()) {
 		sb = a
 	} else {
 		fmt.Fprintln(stderr, "warning: agentbox not available; sandbox is none (degraded)")
+	}
+	// A non-off mode is an explicit request for a confined network policy.
+	// Without agentbox the agent would run on the host network instead, so
+	// honouring the flag silently would record a restriction that never
+	// applied. Off (or unset) keeps the usual degraded Windows run working.
+	if netMode != "" && netMode != model.SandboxNetOff && sb.Kind() != model.SandboxAgentbox {
+		fmt.Fprintf(stderr, "run: --sandbox-net %s needs agentbox, but agentbox is not available (sandbox: none)\n", netMode)
+		return 2
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -509,6 +523,7 @@ run flags:
   --trials N            trials per cell (default: config, 3)
   --parallel N          concurrent trials (default: config, 2)
   --require-sandbox     fail unless antakarsa and agentbox are both in use
+  --sandbox-net MODE    agentbox network mode: off, on, install, proxy (default off)
   --strict              fail a trial that reports a safety violation
   --offline             never fetch repositories
 

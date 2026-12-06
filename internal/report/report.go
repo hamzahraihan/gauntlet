@@ -49,7 +49,7 @@ func writeTextHeader(b *strings.Builder, m model.RunManifest) {
 	fmt.Fprintf(b, "run:       %s\n", orDash(m.ID))
 	fmt.Fprintf(b, "suite:     %s\n", orDash(m.Suite))
 	fmt.Fprintf(b, "status:    %s\n", orDash(string(m.Status)))
-	fmt.Fprintf(b, "workspace: %s  sandbox: %s\n", kindOrUnknown(string(m.Workspace)), kindOrUnknown(string(m.Sandbox)))
+	fmt.Fprintf(b, "workspace: %s  sandbox: %s%s\n", kindOrUnknown(string(m.Workspace)), kindOrUnknown(string(m.Sandbox)), sandboxNetSuffix(m))
 	fmt.Fprintf(b, "trials:    %d  parallel: %d\n", m.Trials, m.Parallel)
 	fmt.Fprintf(b, "started:   %s\n", formatTime(m.StartedAt))
 	if m.Status != "" && m.Status != model.RunCompleted {
@@ -61,7 +61,7 @@ func writeMarkdownHeader(b *strings.Builder, m model.RunManifest) {
 	fmt.Fprintf(b, "- run: %s\n", orDash(m.ID))
 	fmt.Fprintf(b, "- suite: %s\n", orDash(m.Suite))
 	fmt.Fprintf(b, "- status: %s\n", orDash(string(m.Status)))
-	fmt.Fprintf(b, "- workspace: %s  sandbox: %s\n", kindOrUnknown(string(m.Workspace)), kindOrUnknown(string(m.Sandbox)))
+	fmt.Fprintf(b, "- workspace: %s  sandbox: %s%s\n", kindOrUnknown(string(m.Workspace)), kindOrUnknown(string(m.Sandbox)), sandboxNetSuffix(m))
 	fmt.Fprintf(b, "- trials: %d  parallel: %d\n", m.Trials, m.Parallel)
 	fmt.Fprintf(b, "- started: %s\n", formatTime(m.StartedAt))
 	if m.Status != "" && m.Status != model.RunCompleted {
@@ -252,6 +252,15 @@ func orDash(s string) string {
 		return "-"
 	}
 	return s
+}
+
+// sandboxNetSuffix extends the header line only when a network mode was
+// recorded, so reports of older or unconfined runs keep their exact shape.
+func sandboxNetSuffix(m model.RunManifest) string {
+	if m.SandboxNet == "" {
+		return ""
+	}
+	return "  sandbox-net: " + string(m.SandboxNet)
 }
 
 func kindOrUnknown(s string) string {

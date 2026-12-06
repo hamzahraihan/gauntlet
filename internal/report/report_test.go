@@ -76,6 +76,33 @@ func TestRenderNormalCell(t *testing.T) {
 	}
 }
 
+func TestRenderShowsSandboxNetWhenRecorded(t *testing.T) {
+	res := sampleResult()
+	res.Manifest.SandboxNet = model.SandboxNetProxy
+
+	out, err := Render(res)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if !strings.Contains(out, "workspace: antakarsa  sandbox: agentbox  sandbox-net: proxy") {
+		t.Errorf("Render header missing sandbox-net:\n%s", out)
+	}
+	md, err := Markdown(res)
+	if err != nil {
+		t.Fatalf("Markdown: %v", err)
+	}
+	if !strings.Contains(md, "- workspace: antakarsa  sandbox: agentbox  sandbox-net: proxy") {
+		t.Errorf("Markdown header missing sandbox-net:\n%s", md)
+	}
+
+	// Without a recorded mode the header keeps its previous exact shape.
+	res.Manifest.SandboxNet = ""
+	out, _ = Render(res)
+	if strings.Contains(out, "sandbox-net") {
+		t.Errorf("Render showed sandbox-net with none recorded:\n%s", out)
+	}
+}
+
 func TestRenderAllNotRunCell(t *testing.T) {
 	res := model.RunResult{
 		Manifest: testManifest("run-empty", model.WorkspaceAntakarsa, model.SandboxAgentbox),

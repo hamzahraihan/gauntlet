@@ -12,7 +12,7 @@ It answers three questions with data instead of gut feeling:
 
 ## Status
 
-v1 is functional: `init`, `validate`, `run`, `report`, `baseline` and `compare` work end to end on Windows. The agentbox runner was verified in WSL2 with a no-network probe (see [Degraded runs](#degraded-runs)); Antakarsa is not installed, so workspace management still falls back to plain git worktrees. The example below is a real run, not a mock.
+v1 is functional: `init`, `validate`, `run`, `report`, `baseline` and `compare` work end to end on Windows. The agentbox runner was verified in WSL2 with a no-network probe, and can now pass an explicit network mode to hosted-model trials inside the sandbox (see [Degraded runs](#degraded-runs)); Antakarsa is not installed, so workspace management still falls back to plain git worktrees. The example below is a real run, not a mock.
 
 Not done yet: hosted dashboard, LLM-as-judge scoring, Antakarsa integration, and full hosted-model trials inside the sandbox.
 
@@ -126,7 +126,9 @@ Two independent facts are recorded on the run manifest and every trial, and show
 
 Missing providers degrade with a warning; `--require-sandbox` turns either degradation into a hard failure. agentbox is Linux-only (bubblewrap + Landlock), so native Windows runs are recorded as `sandbox: none`. Violations are data and only fail a trial under `--strict`, because agentbox's denial feed is incomplete.
 
-The agentbox runner was verified in WSL2 (Ubuntu 24.04, agentbox 0.1.0). A probe run recorded `workspace: git-worktree`, `sandbox: agentbox`; the command executed inside the sandbox and the trial passed on exit 0. A second probe tried to write outside the project: nothing reached the host, and agentbox emitted no violation event for the attempt — the incomplete-feed caveat is real, not theoretical. Two limits remain: Antakarsa is not installed here, so the workspace is still a plain git worktree, and Gauntlet does not yet pass agentbox's `--net` mode, so a real agent trial inside the sandbox also needs Go or Node in WSL and a network path to the model API.
+The agentbox runner was verified in WSL2 (Ubuntu 24.04, agentbox 0.1.0). A probe run recorded `workspace: git-worktree`, `sandbox: agentbox`; the command executed inside the sandbox and the trial passed on exit 0. A second probe tried to write outside the project: nothing reached the host, and agentbox emitted no violation event for the attempt — the incomplete-feed caveat is real, not theoretical. Two limits remain: Antakarsa is not installed here, so the workspace is still a plain git worktree, and a real agent trial inside the sandbox also needs Go or Node in WSL.
+
+Network inside the sandbox is an explicit run option (ADR 0006): `--sandbox-net off|on|install|proxy`, off by default, passed to agentbox as `--net` on every sandboxed trial and recorded in the manifest as `sandbox_net`. A hosted model in WSL2 runs with, for example, `gauntlet run fixtures --sandbox-net proxy` — proxy only reaches hosts in the machine's agentbox proxy allow list, which Gauntlet does not manage. Asking for a non-off mode where agentbox is unavailable is rejected (exit 2) rather than silently running the agent on the host network; plain off/unset keeps the usual degraded Windows behaviour. `--offline` is separate: it governs repository fetching by Gauntlet, not the agent's network.
 
 ## Tracing
 

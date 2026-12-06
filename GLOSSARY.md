@@ -81,6 +81,14 @@ A trial whose agent ran without the isolation layer. Recorded as
 `sandbox: none`.
 _Avoid_: Unsandboxed, unsafe
 
+**Sandbox network mode**:
+The network policy agentbox applied to a confined agent, passed as
+`--net`: `off` (default), `on`, `install` or `proxy`. Recorded in the
+run manifest as `sandbox_net`. It refines the sandbox fact; it is never
+recorded for an unconfined trial, which simply had the host network.
+_Avoid_: Online, offline (that governed repository fetching belongs to
+`--offline`)
+
 **Baseline**:
 A stored run whose cells a later run is compared against. One per suite.
 _Avoid_: Reference, golden

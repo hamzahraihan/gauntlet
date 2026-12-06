@@ -12,6 +12,10 @@ import (
 
 type Runner interface {
 	Kind() model.SandboxKind
+	// Network is the sandbox network mode for the run: agentbox's --net
+	// value, or empty when no sandbox applies one (sandbox: none runs the
+	// agent on the host network, which no mode here describes).
+	Network() model.SandboxNet
 	Available(ctx context.Context) bool
 	Run(ctx context.Context, spec proc.Spec) (Result, error)
 }
@@ -34,6 +38,8 @@ func None() Runner { return noneRunner{} }
 type noneRunner struct{}
 
 func (noneRunner) Kind() model.SandboxKind { return model.SandboxNone }
+
+func (noneRunner) Network() model.SandboxNet { return "" }
 
 func (noneRunner) Available(ctx context.Context) bool { return true }
 

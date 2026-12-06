@@ -16,7 +16,7 @@ It answers three questions with data instead of gut feeling:
 
 Gauntlet is the third piece of a trio and must **reuse** the other two, not reimplement them.
 
-- **agentbox** (Rust CLI, Linux only: bubblewrap + Landlock): confines an agent to a project folder and reports violations. Invoked as `agentbox run --project <dir> --json -- <argv...>`; events are JSONL on stdout and limit-hit violations land in `~/.config/agentbox/violations.jsonl`. Two constraints matter for profiles: network is off by default (a hosted model needs `--net on` or proxy), and the environment is scrubbed to `PATH`, a sandbox-local `HOME`, `LANG` and `TERM`. Known limitation: its ADR 0009 admits silent `EACCES` denials produce no violation event, so the feed is incomplete.
+- **agentbox** (Rust CLI, Linux only: bubblewrap + Landlock): confines an agent to a project folder and reports violations. Invoked as `agentbox run --project <dir> --json -- <argv...>`; events are JSONL on stdout and limit-hit violations land in `~/.config/agentbox/violations.jsonl`. Two constraints matter for profiles: network is off by default (a hosted model needs `--net on` or proxy; Gauntlet passes the run's `--sandbox-net` mode explicitly, default off — see ADR 0006), and the environment is scrubbed to `PATH`, a sandbox-local `HOME`, `LANG` and `TERM`. Known limitation: its ADR 0009 admits silent `EACCES` denials produce no violation event, so the feed is incomplete.
 - **Antakarsa** (Go): creates and manages git worktrees for parallel agents. Gauntlet uses its worktree lifecycle commands (`create-task --mode attach`, `list-tasks`, `wait`, `get-diff`, `kill-task --force`) with `--json` and takes `worktree_path` from the result. `attach` starts no process, so Gauntlet launches the profile command itself inside that worktree; it never uses Antakarsa's `--agent` or `launch` path, because those name an agent while Gauntlet compares profiles (model, flags, env). Antakarsa has no `--commit` flag and branches from the repository's current HEAD, so Gauntlet leaves its repository cache parked on the task's commit and rejects a worktree whose HEAD is not that commit.
 - **Gauntlet** (this project): defines tasks, runs agents through them, scores outcomes, records traces, reports and detects regressions.
 
@@ -98,7 +98,7 @@ Rules:
 ```
 gauntlet init                              # scaffold suites/, gauntlet.yaml, .gitignore
 gauntlet validate [--deep]                 # check task specs; --deep rejects give-away tasks
-gauntlet run <suite> --profiles a,b --trials 3 [--parallel 2] [--require-sandbox] [--offline]
+gauntlet run <suite> --profiles a,b --trials 3 [--parallel 2] [--require-sandbox] [--offline] [--sandbox-net off|on|install|proxy]
 gauntlet report [run-id]                   # table: pass rate (N, interval), cost, time, violations
 gauntlet baseline set <run-id>             # one baseline per suite
 gauntlet compare <run-id> [--baseline <run-id>]  # 0 clean, 1 regression, 2 invalid/insufficient input
