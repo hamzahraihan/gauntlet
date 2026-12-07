@@ -407,6 +407,10 @@ func (req Request) manifest(id string, started time.Time) model.RunManifest {
 				ref.EnvNames = append(ref.EnvNames, name)
 			}
 		}
+		// Paths only: a secret's body must never reach run.json.
+		for _, s := range p.Secrets {
+			ref.SecretFiles = append(ref.SecretFiles, s.File)
+		}
 		m.Profiles = append(m.Profiles, ref)
 	}
 	return m

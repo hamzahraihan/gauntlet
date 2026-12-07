@@ -127,7 +127,18 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 	}
 	t.Prompt = promptPath
 
-	// 3. Setup. Its failure is provisioning, never the profile's fault, and it
+	// 3. Secrets. Declared credential files are written before setup so setup
+	// may consume them, and before the snapshot so they are never the agent's
+	// measured work. Their bodies stay in memory for restoreSecrets.
+	secrets, err := materializeSecrets(checkout.Path, in.Profile.Secrets)
+	if err != nil {
+		t.Outcome = model.NotRun
+		t.Reason = fmt.Sprintf("secret: %v", err)
+		return t, nil
+	}
+	defer removeSecrets(secrets)
+
+	// 4. Setup. Its failure is provisioning, never the profile's fault, and it
 	// runs outside the sandbox: it prepares the checkout for the agent.
 	if in.Task.Setup != nil {
 		step, res, err := runStep(ctx, "setup", in.Task.Setup.Command, checkout.Path, in.Task.Setup.Timeout, nil, in.LogDir, t)
@@ -141,7 +152,7 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 		}
 	}
 
-	// 4. Snapshot after setup: dependency installs and generated files are not
+	// 5. Snapshot after setup: dependency installs and generated files are not
 	// the agent's work.
 	setupTree, err := scorer.Snapshot(ctx, checkout.Path, in.Task.Commit)
 	if err != nil {
@@ -150,7 +161,7 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 		return t, nil
 	}
 
-	// 5. Agent, confined by the selected sandbox.
+	// 6. Agent, confined by the selected sandbox.
 	command, err := profile.Render(in.Profile.Command, checkout.Path, promptPath)
 	if err != nil {
 		t.Outcome = model.NotRun
@@ -166,6 +177,11 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 		t.Outcome = model.NotRun
 		t.Reason = fmt.Sprintf("sandbox could not start the agent; see %s", agentStep.LogPath)
 		return t, nil
+	}
+	// The agent may have edited, truncated or deleted a credential file. Put it
+	// back before the final snapshot, or the patch would contain the secret.
+	if err := restoreSecrets(secrets); err != nil {
+		return nil, err
 	}
 	if agentRes.TimedOut {
 		// The diff still gets captured and scored: a timeout must not hide how
@@ -188,7 +204,7 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 		return t, nil
 	}
 
-	// 6. Tampering decides before the success command: a trial that edited a
+	// 7. Tampering decides before the success command: a trial that edited a
 	// protected path cannot pass, whatever the tests say.
 	if len(t.Tampered) > 0 {
 		t.Outcome = model.Tampered
@@ -196,7 +212,7 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 		return t, nil
 	}
 
-	// 7. The success command is the verdict, also outside the sandbox.
+	// 8. The success command is the verdict, also outside the sandbox.
 	successStep, successRes, err := runSuccess(ctx, in.Task.Success.Command, checkout.Path, in.Task.Success.Timeout, in.LogDir, t)
 	if err != nil {
 		return nil, err

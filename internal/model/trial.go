@@ -9,8 +9,22 @@ type Profile struct {
 	Agent   string
 	Command string // contains {{workdir}} and {{prompt_file}}
 	Env     []string
+	// Secrets are files the agent needs to authenticate, materialized in the
+	// checkout for the trial and never recorded. See ADR 0009.
+	Secrets []Secret
 	// Budgets may only tighten the task's envelope.
 	Budgets *Budgets
+}
+
+// Secret is one credential file a profile needs inside the checkout. Exactly
+// one source is set: FromEnv names a host environment variable whose value is
+// the file body, FromFile is a host path read for it. The body is written with
+// mode 0600 and never logged, stored in the manifest, or measured as the
+// agent's work.
+type Secret struct {
+	File     string // path inside the checkout, relative and slash-separated
+	FromEnv  string
+	FromFile string
 }
 
 // Diff is the size of the agent's work. The patch itself is a trial artifact,

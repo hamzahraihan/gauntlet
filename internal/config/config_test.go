@@ -158,6 +158,105 @@ profiles:
 			},
 		},
 		{
+			name: "secrets keep paths and source names, never bodies",
+			yaml: `
+schema: 1
+profiles:
+  - name: p
+    agent: a
+    command: a {{prompt_file}}
+    secrets:
+      - file: opencode.json
+        from_env: OPENCODE_SANDBOX_JSON
+      - file: nested/auth.json
+        from_file: /host/auth.json
+`,
+			check: func(t *testing.T, c *Config) {
+				s := c.Profiles[0].Secrets
+				if len(s) != 2 {
+					t.Fatalf("Secrets = %+v", s)
+				}
+				if s[0].File != "opencode.json" || s[0].FromEnv != "OPENCODE_SANDBOX_JSON" || s[0].FromFile != "" {
+					t.Errorf("secret 0 = %+v", s[0])
+				}
+				if s[1].File != "nested/auth.json" || s[1].FromFile != "/host/auth.json" || s[1].FromEnv != "" {
+					t.Errorf("secret 1 = %+v", s[1])
+				}
+			},
+		},
+		{
+			name: "secret file must stay inside the checkout",
+			yaml: `
+schema: 1
+profiles:
+  - name: p
+    agent: a
+    command: a {{prompt_file}}
+    secrets:
+      - file: ../escape.json
+        from_env: KEY
+`,
+			wantErr: "relative path inside the checkout",
+		},
+		{
+			name: "secret file must not be under .git",
+			yaml: `
+schema: 1
+profiles:
+  - name: p
+    agent: a
+    command: a {{prompt_file}}
+    secrets:
+      - file: .git/config
+        from_env: KEY
+`,
+			wantErr: "must not live under .git",
+		},
+		{
+			name: "secret needs exactly one source",
+			yaml: `
+schema: 1
+profiles:
+  - name: p
+    agent: a
+    command: a {{prompt_file}}
+    secrets:
+      - file: a.json
+`,
+			wantErr: "one of from_env or from_file is required",
+		},
+		{
+			name: "secret source is exclusive",
+			yaml: `
+schema: 1
+profiles:
+  - name: p
+    agent: a
+    command: a {{prompt_file}}
+    secrets:
+      - file: a.json
+        from_env: KEY
+        from_file: /host/key
+`,
+			wantErr: "mutually exclusive",
+		},
+		{
+			name: "duplicate secret file rejected",
+			yaml: `
+schema: 1
+profiles:
+  - name: p
+    agent: a
+    command: a {{prompt_file}}
+    secrets:
+      - file: a.json
+        from_env: KEY
+      - file: a.json
+        from_env: OTHER
+`,
+			wantErr: "duplicate secret file",
+		},
+		{
 			name: "spaced placeholder renders",
 			yaml: `
 schema: 1

@@ -22,10 +22,13 @@ type TaskRef struct {
 // ProfileRef records how a profile was invoked. Environment values are never
 // persisted, only names: they may hold credentials.
 type ProfileRef struct {
-	Name     string   `json:"name"`
-	Agent    string   `json:"agent"`
-	Command  string   `json:"command"`
-	EnvNames []string `json:"env_names,omitempty"`
+	Name    string `json:"name"`
+	Agent   string `json:"agent"`
+	Command string `json:"command"`
+	// EnvNames and SecretFiles are names and paths only: a profile's values
+	// are never recorded, because they may be credentials.
+	EnvNames    []string `json:"env_names,omitempty"`
+	SecretFiles []string `json:"secret_files,omitempty"`
 }
 
 // RunManifest is everything needed to reproduce and interpret a run without

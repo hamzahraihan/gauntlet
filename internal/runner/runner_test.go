@@ -12,6 +12,7 @@ import (
 	"github.com/hamzahraihan/gauntlet/internal/model"
 	"github.com/hamzahraihan/gauntlet/internal/proc"
 	"github.com/hamzahraihan/gauntlet/internal/sandbox"
+	"github.com/hamzahraihan/gauntlet/internal/workspace"
 )
 
 // TestHelperAgent re-executes this test binary as a controllable agent. Doing
@@ -26,6 +27,14 @@ func TestHelperAgent(t *testing.T) {
 		writeFile(t, "main.go", "package main\n\n// fixed\n")
 	case "tamper":
 		writeFile(t, "main_test.go", "package main\n\n// edited by the agent\n")
+	case "use-secret":
+		body, err := os.ReadFile("secret.json")
+		if err != nil || strings.TrimSpace(string(body)) != "secret-value" {
+			os.Exit(3)
+		}
+		writeFile(t, "main.go", "package main\n\n// fixed\n")
+	case "edit-secret":
+		writeFile(t, "secret.json", "overwritten by the agent")
 	case "sleep":
 		time.Sleep(30 * time.Second)
 	case "noop":
@@ -127,6 +136,96 @@ func TestTrialPasses(t *testing.T) {
 		if _, err := os.Stat(step.LogPath); err != nil {
 			t.Errorf("missing log for %s: %v", step.Name, err)
 		}
+	}
+}
+
+// runTrialAt is runTrial with an OnCheckout hook, for tests that must look at
+// the checkout after the trial ends.
+func runTrialAt(t *testing.T, task model.Task, profile model.Profile, at func(string)) *model.Trial {
+	t.Helper()
+	trial, err := Trial(context.Background(), Input{
+		Task:    task,
+		Profile: profile,
+		Source:  task.Repo,
+		Dir:     filepath.Join(t.TempDir(), "trial"),
+		LogDir:  filepath.Join(t.TempDir(), "logs"),
+		OnCheckout: func(c workspace.Checkout) {
+			at(c.Path)
+		},
+	})
+	if err != nil {
+		t.Fatalf("Trial: %v", err)
+	}
+	return trial
+}
+
+// A secret reaches the agent, stays out of the measured diff and is removed
+// once the trial is over.
+func TestTrialMaterializesSecretAndKeepsItOutOfTheDiff(t *testing.T) {
+	t.Setenv("GAUNTLET_TEST_SECRET", "secret-value")
+	repo, commit := newRepo(t)
+	p := testProfile(t, "use-secret")
+	p.Secrets = []model.Secret{{File: "secret.json", FromEnv: "GAUNTLET_TEST_SECRET"}}
+
+	var checkout string
+	trial := runTrialAt(t, testTask(repo, commit), p, func(path string) { checkout = path })
+
+	if trial.Outcome != model.Passed {
+		t.Fatalf("Outcome = %s, reason = %s", trial.Outcome, trial.Reason)
+	}
+	if trial.Diff.Files != 1 {
+		t.Errorf("Diff.Files = %d, want only main.go", trial.Diff.Files)
+	}
+	patch, err := os.ReadFile(filepath.Join(filepath.Dir(trial.Steps[0].LogPath), "diff.patch"))
+	if err != nil {
+		t.Fatalf("read patch: %v", err)
+	}
+	if strings.Contains(string(patch), "secret") {
+		t.Errorf("patch mentions the secret file:\n%s", patch)
+	}
+	if _, err := os.Stat(filepath.Join(checkout, "secret.json")); !os.IsNotExist(err) {
+		t.Errorf("secret file still in the checkout after the trial: %v", err)
+	}
+}
+
+// A credential file the agent edits must be restored before the final
+// snapshot: otherwise its content, old and new, lands in the stored patch.
+func TestTrialRestoresEditedSecretBeforeMeasuring(t *testing.T) {
+	t.Setenv("GAUNTLET_TEST_SECRET", "secret-value")
+	repo, commit := newRepo(t)
+	p := testProfile(t, "edit-secret")
+	p.Secrets = []model.Secret{{File: "secret.json", FromEnv: "GAUNTLET_TEST_SECRET"}}
+
+	trial := runTrial(t, testTask(repo, commit), p)
+
+	// The agent changed nothing else, so the measured work is empty even
+	// though it rewrote the secret; the success command then fails.
+	if trial.Diff.Files != 0 || trial.Diff.Added != 0 || trial.Diff.Removed != 0 {
+		t.Errorf("Diff = %+v, want empty", trial.Diff)
+	}
+	patch, err := os.ReadFile(filepath.Join(filepath.Dir(trial.Steps[0].LogPath), "diff.patch"))
+	if err != nil {
+		t.Fatalf("read patch: %v", err)
+	}
+	if len(patch) != 0 {
+		t.Errorf("patch = %q, want empty", patch)
+	}
+}
+
+// A missing source is provisioning, not the profile's fault, and the reason
+// names the variable rather than any value.
+func TestTrialMissingSecretSourceIsNotRun(t *testing.T) {
+	repo, commit := newRepo(t)
+	p := testProfile(t, "noop")
+	p.Secrets = []model.Secret{{File: "secret.json", FromEnv: "GAUNTLET_TEST_SECRET_UNSET"}}
+
+	trial := runTrial(t, testTask(repo, commit), p)
+
+	if trial.Outcome != model.NotRun {
+		t.Fatalf("Outcome = %s, want not_run", trial.Outcome)
+	}
+	if !strings.Contains(trial.Reason, "GAUNTLET_TEST_SECRET_UNSET") || !strings.Contains(trial.Reason, "secret.json") {
+		t.Errorf("Reason = %q, want the file and the variable", trial.Reason)
 	}
 }
 

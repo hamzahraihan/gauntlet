@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -34,6 +35,7 @@ const (
 var (
 	namePattern       = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	promptPlaceholder = regexp.MustCompile(`\{\{\s*prompt_file\s*\}\}`)
+	envNamePattern    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 // Defaults are the trial count and parallelism a run uses unless its flags
@@ -103,11 +105,20 @@ type defaultsSpec struct {
 }
 
 type profileSpec struct {
-	Name    string      `yaml:"name"`
-	Agent   string      `yaml:"agent"`
-	Command string      `yaml:"command"`
-	Env     []string    `yaml:"env"`
-	Budgets *budgetSpec `yaml:"budgets"`
+	Name    string       `yaml:"name"`
+	Agent   string       `yaml:"agent"`
+	Command string       `yaml:"command"`
+	Env     []string     `yaml:"env"`
+	Secrets []secretSpec `yaml:"secrets"`
+	Budgets *budgetSpec  `yaml:"budgets"`
+}
+
+// secretSpec is one credential file: where it goes in the checkout, and where
+// its body comes from. The body itself never appears in gauntlet.yaml.
+type secretSpec struct {
+	File     string `yaml:"file"`
+	FromEnv  string `yaml:"from_env"`
+	FromFile string `yaml:"from_file"`
 }
 
 type budgetSpec struct {
@@ -206,6 +217,35 @@ func (p *profileSpec) validate(field string, seen map[string]bool) []string {
 		}
 	}
 
+	seenFiles := make(map[string]bool, len(p.Secrets))
+	for i, s := range p.Secrets {
+		sf := fmt.Sprintf("%s.secrets[%d]", field, i)
+		file := strings.TrimSpace(s.File)
+		switch {
+		case file == "":
+			add("%s.file: required", sf)
+		case strings.Contains(file, `\`):
+			add("%s.file: %q must use forward slashes", sf, s.File)
+		case path.IsAbs(file) || path.Clean(file) != file || file == "." || strings.HasPrefix(path.Clean(file), ".."):
+			add("%s.file: %q must be a clean relative path inside the checkout", sf, s.File)
+		case path.Clean(file) == ".git" || strings.HasPrefix(path.Clean(file), ".git/"):
+			add("%s.file: %q must not live under .git", sf, s.File)
+		case seenFiles[path.Clean(file)]:
+			add("%s.file: duplicate secret file %q", sf, file)
+		default:
+			seenFiles[path.Clean(file)] = true
+		}
+		switch {
+		case s.FromEnv == "" && s.FromFile == "":
+			add("%s: one of from_env or from_file is required", sf)
+		case s.FromEnv != "" && s.FromFile != "":
+			add("%s: from_env and from_file are mutually exclusive", sf)
+		}
+		if s.FromEnv != "" && !envNamePattern.MatchString(s.FromEnv) {
+			add("%s.from_env: %q must be an environment variable name", sf, s.FromEnv)
+		}
+	}
+
 	if b := p.Budgets; b != nil {
 		if b.WallTime != nil && time.Duration(*b.WallTime) <= 0 {
 			add("%s.budgets.wall_time: must be positive when set; omit it for no limit", field)
@@ -229,6 +269,13 @@ func (p *profileSpec) profile() model.Profile {
 	}
 	if len(p.Env) > 0 {
 		out.Env = append([]string(nil), p.Env...)
+	}
+	for _, s := range p.Secrets {
+		out.Secrets = append(out.Secrets, model.Secret{
+			File:     path.Clean(strings.TrimSpace(s.File)),
+			FromEnv:  strings.TrimSpace(s.FromEnv),
+			FromFile: strings.TrimSpace(s.FromFile),
+		})
 	}
 	if b := p.Budgets.budgets(); b != nil {
 		out.Budgets = b
