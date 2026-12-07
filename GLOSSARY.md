@@ -40,6 +40,12 @@ One way of invoking one agent — CLI, model, flags and environment — expresse
 as a single non-interactive command.
 _Avoid_: Agent, model, config, adapter
 
+**Secret**:
+A file a profile declares the agent needs (a credential, an auth file),
+delivered into the checkout from an environment variable or a host file.
+Restored before the final snapshot; only its path is ever recorded.
+_Avoid_: Env var, credential blob, key file
+
 ## Outcome
 
 **Trial outcome**:
@@ -88,6 +94,13 @@ run manifest as `sandbox_net`. It refines the sandbox fact; it is never
 recorded for an unconfined trial, which simply had the host network.
 _Avoid_: Online, offline (that governed repository fetching belongs to
 `--offline`)
+
+**Sandbox memory budget**:
+The optional per-run memory limit Gauntlet passes to agentbox as
+`--memory-limit`, given on the command line as `--sandbox-memory` and recorded
+in the run manifest as `sandbox_memory_bytes`. Unset (the default) means
+agentbox's own configuration decides.
+_Avoid_: Memory cap, RAM limit
 
 **Baseline**:
 A stored run whose cells a later run is compared against. One per suite.

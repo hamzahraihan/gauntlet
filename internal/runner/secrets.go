@@ -69,24 +69,31 @@ func CleanupSecrets() {
 func materializeSecrets(checkout string, secrets []model.Secret) ([]materializedSecret, error) {
 	out := make([]materializedSecret, 0, len(secrets))
 	for _, s := range secrets {
-		body, err := secretBody(s)
+		full, body, err := materializeSecret(checkout, s)
 		if err != nil {
 			removeSecrets(out)
 			return nil, err
 		}
-		full, err := secretPath(checkout, s.File)
-		if err != nil {
-			removeSecrets(out)
-			return nil, err
-		}
-		if err := writeSecret(full, checkout, body); err != nil {
-			removeSecrets(out)
-			return nil, fmt.Errorf("secret %s: %w", s.File, err)
-		}
-		trackSecret(full, checkout)
 		out = append(out, materializedSecret{path: full, root: checkout, body: body})
 	}
 	return out, nil
+}
+
+// materializeSecret resolves and writes one declared secret.
+func materializeSecret(checkout string, s model.Secret) (string, []byte, error) {
+	body, err := secretBody(s)
+	if err != nil {
+		return "", nil, err
+	}
+	full, err := secretPath(checkout, s.File)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := writeSecret(full, checkout, body); err != nil {
+		return "", nil, fmt.Errorf("secret %s: %w", s.File, err)
+	}
+	trackSecret(full, checkout)
+	return full, body, nil
 }
 
 func secretBody(s model.Secret) ([]byte, error) {
@@ -108,13 +115,18 @@ func secretBody(s model.Secret) ([]byte, error) {
 }
 
 // secretPath joins a declared relative path onto the checkout and refuses
-// anything that would escape it, even though the config loader validates the
-// same rule: the runner is the last line before a credential is written.
+// anything that would escape it or write into .git, even though the config
+// loader validates the same rules: the runner is the last line before a
+// credential is written.
 func secretPath(checkout, file string) (string, error) {
 	full := filepath.Join(checkout, filepath.FromSlash(file))
 	rel, err := filepath.Rel(checkout, full)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("secret %s: path escapes the checkout", file)
+	}
+	git := ".git"
+	if rel == git || strings.HasPrefix(rel, git+string(filepath.Separator)) {
+		return "", fmt.Errorf("secret %s: path is inside .git", file)
 	}
 	return full, nil
 }

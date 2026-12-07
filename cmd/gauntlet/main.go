@@ -94,7 +94,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	parallel := fs.Int("parallel", 0, "parallel trials (default: config)")
 	requireSandbox := fs.Bool("require-sandbox", false, "fail if antakarsa and agentbox are not both in use")
 	sandboxNet := fs.String("sandbox-net", "", "agentbox network mode: off, on, install, proxy (default off)")
-	sandboxMem := fs.String("sandbox-memory", "", "agentbox per-run memory budget, e.g. 48GiB (default: agentbox's own 2GiB)")
+	sandboxMem := fs.String("sandbox-memory", "", "agentbox per-run memory budget, e.g. 48GiB (default: agentbox's own)")
 	strict := fs.Bool("strict", false, "fail a trial that reports a safety violation")
 	offline := fs.Bool("offline", false, "never fetch repositories")
 	// The documented form is `run <suite> --flags`, but flag.Parse stops at

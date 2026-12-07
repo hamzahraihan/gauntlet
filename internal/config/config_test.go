@@ -185,6 +185,24 @@ profiles:
 			},
 		},
 		{
+			name: "a secret file name may start with dots",
+			yaml: `
+schema: 1
+profiles:
+  - name: p
+    agent: a
+    command: a {{prompt_file}}
+    secrets:
+      - file: ..env.json
+        from_env: KEY
+`,
+			check: func(t *testing.T, c *Config) {
+				if got := c.Profiles[0].Secrets[0].File; got != "..env.json" {
+					t.Errorf("File = %q", got)
+				}
+			},
+		},
+		{
 			name: "secret file must stay inside the checkout",
 			yaml: `
 schema: 1

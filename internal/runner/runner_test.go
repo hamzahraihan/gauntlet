@@ -115,13 +115,24 @@ func testProfile(t *testing.T, mode string) model.Profile {
 
 func runTrial(t *testing.T, task model.Task, profile model.Profile) *model.Trial {
 	t.Helper()
-	trial, err := Trial(context.Background(), Input{
+	return runTrialAt(t, task, profile, nil)
+}
+
+// runTrialAt is runTrial with an optional OnCheckout hook, for tests that must
+// look at the checkout after the trial ends.
+func runTrialAt(t *testing.T, task model.Task, profile model.Profile, at func(string)) *model.Trial {
+	t.Helper()
+	in := Input{
 		Task:    task,
 		Profile: profile,
 		Source:  task.Repo,
 		Dir:     filepath.Join(t.TempDir(), "trial"),
 		LogDir:  filepath.Join(t.TempDir(), "logs"),
-	})
+	}
+	if at != nil {
+		in.OnCheckout = func(c workspace.Checkout) { at(c.Path) }
+	}
+	trial, err := Trial(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Trial: %v", err)
 	}
@@ -152,26 +163,6 @@ func TestTrialPasses(t *testing.T) {
 			t.Errorf("missing log for %s: %v", step.Name, err)
 		}
 	}
-}
-
-// runTrialAt is runTrial with an OnCheckout hook, for tests that must look at
-// the checkout after the trial ends.
-func runTrialAt(t *testing.T, task model.Task, profile model.Profile, at func(string)) *model.Trial {
-	t.Helper()
-	trial, err := Trial(context.Background(), Input{
-		Task:    task,
-		Profile: profile,
-		Source:  task.Repo,
-		Dir:     filepath.Join(t.TempDir(), "trial"),
-		LogDir:  filepath.Join(t.TempDir(), "logs"),
-		OnCheckout: func(c workspace.Checkout) {
-			at(c.Path)
-		},
-	})
-	if err != nil {
-		t.Fatalf("Trial: %v", err)
-	}
-	return trial
 }
 
 // A secret reaches the agent, stays out of the measured diff and is removed
@@ -224,6 +215,26 @@ func TestTrialRestoresEditedSecretBeforeMeasuring(t *testing.T) {
 	}
 	if len(patch) != 0 {
 		t.Errorf("patch = %q, want empty", patch)
+	}
+}
+
+// Setup runs after the secret is written, so it may consume or rewrite it; the
+// snapshot must still not mistake the secret for the agent's work.
+func TestTrialRestoresSecretAfterSetupBeforeSnapshot(t *testing.T) {
+	t.Setenv("GAUNTLET_TEST_SECRET", "secret-value")
+	repo, commit := newRepo(t)
+	task := testTask(repo, commit)
+	task.Setup = &model.Step{Command: "echo changed >> secret.json", Timeout: 30 * time.Second}
+	p := testProfile(t, "fix")
+	p.Secrets = []model.Secret{{File: "secret.json", FromEnv: "GAUNTLET_TEST_SECRET"}}
+
+	trial := runTrial(t, task, p)
+
+	if trial.Outcome != model.Passed {
+		t.Fatalf("Outcome = %s, reason = %s", trial.Outcome, trial.Reason)
+	}
+	if trial.Diff.Files != 1 {
+		t.Errorf("Diff.Files = %d, want only main.go", trial.Diff.Files)
 	}
 }
 
@@ -314,6 +325,18 @@ func TestCleanupSecretsRemovesLiveFiles(t *testing.T) {
 
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("secret still exists after CleanupSecrets: %v", err)
+	}
+}
+
+func TestSecretPathRefusesEscapesAndGit(t *testing.T) {
+	root := t.TempDir()
+	for _, file := range []string{"../escape.json", "a/../../escape.json", ".git/config"} {
+		if _, err := secretPath(root, file); err == nil {
+			t.Errorf("secretPath(%q) succeeded, want an error", file)
+		}
+	}
+	if _, err := secretPath(root, "nested/ok.json"); err != nil {
+		t.Errorf("secretPath(nested/ok.json) = %v", err)
 	}
 }
 

@@ -156,6 +156,12 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 			return t, nil
 		}
 	}
+	// Setup may have consumed, moved or rewritten a secret file. Put every one
+	// back before the snapshot, so the snapshot matches the restored final tree
+	// and the secret can never be measured as the agent's work.
+	if err := restoreSecrets(secrets); err != nil {
+		return nil, err
+	}
 
 	// 5. Snapshot after setup: dependency installs and generated files are not
 	// the agent's work.

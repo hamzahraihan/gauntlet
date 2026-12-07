@@ -41,10 +41,11 @@ profiles:
   before setup runs, so setup may consume them. Parent directories are created
   `0700` and the file is `0600`.
 - **Outside the measured diff.** They are written before the post-setup
-  snapshot. After the agent exits, every secret is rewritten to its original
-  body before the final snapshot, so an edit, truncation or deletion by the
-  agent cannot turn into a patch entry carrying the credential. They are
-  removed when the trial ends.
+  snapshot, and restored again right after setup because setup may consume,
+  move or rewrite them: the snapshot must match the final tree. After the agent
+  exits, every secret is rewritten to its original body before the final
+  snapshot, so an edit, truncation or deletion by the agent cannot turn into a
+  patch entry carrying the credential. They are removed when the trial ends.
 - **Never recorded.** The manifest keeps only the declared file paths
   (`secret_files` in the profile ref). Bodies are never logged, never in
   `run.json`, and never in an error message: a failure names the file and the
@@ -59,7 +60,10 @@ profiles:
   checkout, so a repository or an agent cannot redirect the credential
   elsewhere. After the trial, the stored artifacts (the patch and the step
   logs) are scrubbed of the secret bodies, because an agent can copy or print
-  a value it was given even though its file is restored. Finally, a process
+  a value it was given even though its file is restored. Only bodies of at
+  least 8 bytes are scrubbed: shorter values are left alone because redacting
+  them would mangle ordinary text, and a real credential is longer anyway.
+  Finally, a process
   that dies without unwinding (a signal, or a panic in another goroutine)
   removes the credential files still live in checkouts before exiting; a
   normal return and a panic in the trial's own goroutine already do.

@@ -226,7 +226,8 @@ func (p *profileSpec) validate(field string, seen map[string]bool) []string {
 			add("%s.file: required", sf)
 		case strings.Contains(file, `\`):
 			add("%s.file: %q must use forward slashes", sf, s.File)
-		case path.IsAbs(file) || path.Clean(file) != file || file == "." || strings.HasPrefix(path.Clean(file), ".."):
+		case path.IsAbs(file) || path.Clean(file) != file || file == "." ||
+			path.Clean(file) == ".." || strings.HasPrefix(path.Clean(file), "../"):
 			add("%s.file: %q must be a clean relative path inside the checkout", sf, s.File)
 		case path.Clean(file) == ".git" || strings.HasPrefix(path.Clean(file), ".git/"):
 			add("%s.file: %q must not live under .git", sf, s.File)
