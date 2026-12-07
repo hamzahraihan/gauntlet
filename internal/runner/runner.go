@@ -136,7 +136,12 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 		t.Reason = fmt.Sprintf("secret: %v", err)
 		return t, nil
 	}
-	defer removeSecrets(secrets)
+	// Scrubbed before removal: an agent that copied or printed a secret
+	// would otherwise leave it in the stored patch or a step log.
+	defer func() {
+		sanitizeSecrets(in.LogDir, secrets)
+		removeSecrets(secrets)
+	}()
 
 	// 4. Setup. Its failure is provisioning, never the profile's fault, and it
 	// runs outside the sandbox: it prepares the checkout for the agent.

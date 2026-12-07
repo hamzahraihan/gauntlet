@@ -35,6 +35,21 @@ func TestHelperAgent(t *testing.T) {
 		writeFile(t, "main.go", "package main\n\n// fixed\n")
 	case "edit-secret":
 		writeFile(t, "secret.json", "overwritten by the agent")
+	case "leak-secret":
+		body, err := os.ReadFile("secret.json")
+		if err != nil {
+			os.Exit(3)
+		}
+		writeFile(t, "leaked.txt", string(body))
+		_, _ = os.Stdout.Write(body)
+		writeFile(t, "main.go", "package main\n\n// fixed\n")
+	case "symlink-secret":
+		if err := os.Remove("secret.json"); err != nil {
+			os.Exit(3)
+		}
+		if err := os.Symlink("main.go", "secret.json"); err != nil {
+			os.Exit(4)
+		}
 	case "sleep":
 		time.Sleep(30 * time.Second)
 	case "noop":
@@ -226,6 +241,79 @@ func TestTrialMissingSecretSourceIsNotRun(t *testing.T) {
 	}
 	if !strings.Contains(trial.Reason, "GAUNTLET_TEST_SECRET_UNSET") || !strings.Contains(trial.Reason, "secret.json") {
 		t.Errorf("Reason = %q, want the file and the variable", trial.Reason)
+	}
+}
+
+// An agent that copies or prints a secret leaves it in the patch or the log;
+// the stored artifacts must not keep the credential.
+func TestTrialScrubsSecretFromArtifacts(t *testing.T) {
+	t.Setenv("GAUNTLET_TEST_SECRET", "secret-value")
+	repo, commit := newRepo(t)
+	p := testProfile(t, "leak-secret")
+	p.Secrets = []model.Secret{{File: "secret.json", FromEnv: "GAUNTLET_TEST_SECRET"}}
+
+	trial := runTrial(t, testTask(repo, commit), p)
+
+	dir := filepath.Dir(trial.Steps[0].LogPath)
+	for _, name := range []string{"diff.patch", "agent.log"} {
+		body, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if strings.Contains(string(body), "secret-value") {
+			t.Errorf("%s keeps the secret:\n%s", name, body)
+		}
+		if !strings.Contains(string(body), "[redacted]") {
+			t.Errorf("%s = %q, want a redaction marker", name, body)
+		}
+	}
+}
+
+// A secret file the agent replaced with a symlink must be restored as a
+// regular file, never written through the link into another file.
+func TestTrialDoesNotFollowASymlinkedSecret(t *testing.T) {
+	t.Setenv("GAUNTLET_TEST_SECRET", "secret-value")
+	repo, commit := newRepo(t)
+	p := testProfile(t, "symlink-secret")
+	p.Secrets = []model.Secret{{File: "secret.json", FromEnv: "GAUNTLET_TEST_SECRET"}}
+
+	var checkout string
+	trial := runTrialAt(t, testTask(repo, commit), p, func(path string) { checkout = path })
+	if trial.Steps[0].ExitCode == 4 {
+		t.Skip("symlinks are not supported here")
+	}
+
+	body, err := os.ReadFile(filepath.Join(checkout, "main.go"))
+	if err != nil {
+		t.Fatalf("read main.go: %v", err)
+	}
+	if strings.Contains(string(body), "secret-value") {
+		t.Errorf("main.go got the secret through the symlink:\n%s", body)
+	}
+	patch, err := os.ReadFile(filepath.Join(filepath.Dir(trial.Steps[0].LogPath), "diff.patch"))
+	if err != nil {
+		t.Fatalf("read patch: %v", err)
+	}
+	if len(patch) != 0 {
+		t.Errorf("patch = %q, want empty", patch)
+	}
+}
+
+// CleanupSecrets is the dying-process path: it removes what is still live and
+// is safe to call again.
+func TestCleanupSecretsRemovesLiveFiles(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "secret.json")
+	if err := os.WriteFile(path, []byte("secret-value"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	trackSecret(path, root)
+
+	CleanupSecrets()
+	CleanupSecrets()
+
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("secret still exists after CleanupSecrets: %v", err)
 	}
 }
 

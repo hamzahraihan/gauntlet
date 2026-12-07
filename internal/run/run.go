@@ -151,6 +151,15 @@ func Execute(ctx context.Context, req Request) (model.RunResult, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					// The process is dying and the other workers run no
+					// cleanup of their own: remove their credential files
+					// before the panic takes everything down.
+					runner.CleanupSecrets()
+					panic(r)
+				}
+			}()
 			for i := range work {
 				if runCtx.Err() != nil {
 					return

@@ -16,6 +16,7 @@ import (
 	"runtime/debug"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hamzahraihan/gauntlet/internal/compare"
@@ -23,6 +24,7 @@ import (
 	"github.com/hamzahraihan/gauntlet/internal/model"
 	"github.com/hamzahraihan/gauntlet/internal/report"
 	"github.com/hamzahraihan/gauntlet/internal/run"
+	"github.com/hamzahraihan/gauntlet/internal/runner"
 	"github.com/hamzahraihan/gauntlet/internal/sandbox"
 	"github.com/hamzahraihan/gauntlet/internal/store"
 	"github.com/hamzahraihan/gauntlet/internal/suite"
@@ -39,6 +41,10 @@ const (
 )
 
 func main() {
+	// os.Exit skips deferred calls and a panic only runs them in the goroutine
+	// that unwinds, so a dying process would otherwise leave credential files
+	// in checkouts. Normal exits clean up per trial; this covers the rest.
+	defer runner.CleanupSecrets()
 	shutdown, err := trace.Setup(context.Background(), "dev")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tracing disabled:", err)
@@ -185,13 +191,21 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	// After the first interrupt the run is already cancelling; restore the
-	// default handler so a second Ctrl-C can kill a wedged agent.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 	go func() {
-		<-ctx.Done()
-		stop()
+		<-sigCh
+		// Stop launching trials; each running one unwinds and removes its
+		// secrets on the way out.
+		cancel()
+		<-sigCh
+		// A second signal ends the process before the run can unwind:
+		// remove the credential files still live in checkouts first.
+		runner.CleanupSecrets()
+		os.Exit(130)
 	}()
 
 	res, err := run.Execute(ctx, run.Request{

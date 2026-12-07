@@ -5,15 +5,58 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/hamzahraihan/gauntlet/internal/model"
 )
+
+// minRedactLen is the shortest secret value scrubbed from artifacts. A very
+// short secret would otherwise redact ordinary text everywhere.
+const minRedactLen = 8
 
 // materializedSecret is one credential file written into the checkout, with
 // the body kept only in memory so it can be restored before the diff is taken.
 type materializedSecret struct {
 	path string // absolute path inside the checkout
+	root string // checkout the file belongs to
 	body []byte
+}
+
+// liveSecrets tracks the credential files that exist in checkouts right now,
+// with the checkout each belongs to. A trial removes its own files when it
+// returns, even while a panic unwinds it, but a process that dies from a
+// signal or from a panic in another goroutine runs no such cleanup; the CLI
+// calls CleanupSecrets on those paths.
+var (
+	liveSecretsMu sync.Mutex
+	liveSecrets   = map[string]string{}
+)
+
+func trackSecret(path, root string) {
+	liveSecretsMu.Lock()
+	liveSecrets[path] = root
+	liveSecretsMu.Unlock()
+}
+
+func untrackSecret(path string) {
+	liveSecretsMu.Lock()
+	delete(liveSecrets, path)
+	liveSecretsMu.Unlock()
+}
+
+// CleanupSecrets removes every credential file this process still has live in
+// a checkout. It is meant for a dying process (a signal handler or a panic):
+// a running trial cleans up after itself. Safe to call repeatedly and from
+// any goroutine.
+func CleanupSecrets() {
+	liveSecretsMu.Lock()
+	defer liveSecretsMu.Unlock()
+	for path, root := range liveSecrets {
+		if checkInside(root, filepath.Dir(path)) == nil {
+			_ = os.Remove(path)
+		}
+		delete(liveSecrets, path)
+	}
 }
 
 // materializeSecrets resolves a profile's secrets and writes them into the
@@ -36,15 +79,12 @@ func materializeSecrets(checkout string, secrets []model.Secret) ([]materialized
 			removeSecrets(out)
 			return nil, err
 		}
-		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+		if err := writeSecret(full, checkout, body); err != nil {
 			removeSecrets(out)
 			return nil, fmt.Errorf("secret %s: %w", s.File, err)
 		}
-		if err := os.WriteFile(full, body, 0o600); err != nil {
-			removeSecrets(out)
-			return nil, fmt.Errorf("secret %s: %w", s.File, err)
-		}
-		out = append(out, materializedSecret{path: full, body: body})
+		trackSecret(full, checkout)
+		out = append(out, materializedSecret{path: full, root: checkout, body: body})
 	}
 	return out, nil
 }
@@ -79,15 +119,58 @@ func secretPath(checkout, file string) (string, error) {
 	return full, nil
 }
 
+// writeSecret writes body as a private regular file at path. It never follows
+// a symlink: neither a file nor a parent directory the repository or the agent
+// made a symlink may redirect the credential outside the checkout.
+func writeSecret(path, root string, body []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := checkInside(root, dir); err != nil {
+		return err
+	}
+	// os.WriteFile would follow a symlink at path.
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(body); err != nil {
+		f.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	return f.Close()
+}
+
+// checkInside refuses a directory that resolves outside root, following
+// symlinks on both sides.
+func checkInside(root, dir string) error {
+	want, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return err
+	}
+	got, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(want, got)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("resolves outside the checkout")
+	}
+	return nil
+}
+
 // restoreSecrets rewrites every secret file to its original body after the
-// agent ran. A credential file the agent edited, truncated or deleted must not
-// turn into a diff entry: the patch would carry the secret in plain text.
+// agent ran. A credential file the agent edited, truncated, deleted or
+// replaced with a symlink must not turn into a diff entry: the patch would
+// carry the secret in plain text.
 func restoreSecrets(secrets []materializedSecret) error {
 	for _, s := range secrets {
-		if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(s.path, s.body, 0o600); err != nil {
+		if err := writeSecret(s.path, s.root, s.body); err != nil {
 			return fmt.Errorf("restore secret %s: %w", filepath.Base(s.path), err)
 		}
 	}
@@ -99,6 +182,45 @@ func restoreSecrets(secrets []materializedSecret) error {
 // work.
 func removeSecrets(secrets []materializedSecret) {
 	for _, s := range secrets {
-		_ = os.Remove(s.path)
+		if checkInside(s.root, filepath.Dir(s.path)) == nil {
+			_ = os.Remove(s.path)
+		}
+		untrackSecret(s.path)
+	}
+}
+
+// sanitizeSecrets scrubs credential bodies from the artifacts a trial leaves
+// behind: the stored patch and the step logs. An agent that copies a secret
+// into another file or prints it cannot be undone by restoring the secret
+// file, but the stored evidence must not keep the credential. It is best
+// effort: a value the agent re-encodes or splits escapes it.
+func sanitizeSecrets(logDir string, secrets []materializedSecret) {
+	var needles []string
+	for _, s := range secrets {
+		for _, n := range []string{string(s.body), strings.TrimSpace(string(s.body))} {
+			if len(n) >= minRedactLen {
+				needles = append(needles, n)
+			}
+		}
+	}
+	if len(needles) == 0 {
+		return
+	}
+	paths := []string{filepath.Join(logDir, "diff.patch")}
+	logs, _ := filepath.Glob(filepath.Join(logDir, "*.log"))
+	paths = append(paths, logs...)
+	for _, path := range paths {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		out := string(body)
+		for _, n := range needles {
+			out = strings.ReplaceAll(out, n, "[redacted]")
+		}
+		if out == string(body) {
+			continue
+		}
+		_ = os.WriteFile(path, []byte(out), 0o600)
 	}
 }

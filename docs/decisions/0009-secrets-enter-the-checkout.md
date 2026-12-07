@@ -54,6 +54,15 @@ profiles:
   one source is required. `from_env` must be a variable name.
 - **A missing source is provisioning.** The trial is `not_run` with a reason,
   like a failed setup: the profile did not get to run.
+- **Hardened where the agent can interfere.** Writes never follow a symlink:
+  an existing file or parent directory is resolved and must stay inside the
+  checkout, so a repository or an agent cannot redirect the credential
+  elsewhere. After the trial, the stored artifacts (the patch and the step
+  logs) are scrubbed of the secret bodies, because an agent can copy or print
+  a value it was given even though its file is restored. Finally, a process
+  that dies without unwinding (a signal, or a panic in another goroutine)
+  removes the credential files still live in checkouts before exiting; a
+  normal return and a panic in the trial's own goroutine already do.
 
 ## Considered options
 
@@ -80,8 +89,8 @@ profiles:
   and the agent can read it: that is the point, and no sandbox can both hide a
   key from the agent and let the agent use it.
 - An agent can still copy the value into its own output or diff. Gauntlet
-  protects the secret file itself; it cannot protect against an agent that
-  deliberately exfiltrates what it was given. Use scoped, short-lived keys.
+  scrubs the stored patch and logs, but the scrub is best effort: a value the
+  agent re-encodes or splits escapes it. Use scoped, short-lived keys.
 - The mechanism is not a vault: `from_file` reads the host path at trial time
   and the host file is the source of truth. Rotation is the host's job.
 - On Windows without a sandbox, the same declaration works; `env` remains
