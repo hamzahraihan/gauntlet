@@ -335,6 +335,12 @@ func (req Request) checkProviders(ctx context.Context) error {
 	if n := req.Sandbox.Network(); n != "" && n != model.SandboxNetOff && req.Sandbox.Kind() != model.SandboxAgentbox {
 		return fmt.Errorf("%w: sandbox network mode %s needs agentbox (got %s)", ErrInvalid, n, req.Sandbox.Kind())
 	}
+	// A memory budget is only real if something enforces it, and agentbox is
+	// the only enforcement point. A manifest that recorded a budget nothing
+	// applied would misrepresent how the trial actually ran.
+	if b := req.Sandbox.MemoryBytes(); b > 0 && req.Sandbox.Kind() != model.SandboxAgentbox {
+		return fmt.Errorf("%w: sandbox memory budget %s needs agentbox (got %s)", ErrInvalid, model.FormatBytes(b), req.Sandbox.Kind())
+	}
 	return nil
 }
 
@@ -374,21 +380,22 @@ func (req Request) plan() []job {
 
 func (req Request) manifest(id string, started time.Time) model.RunManifest {
 	m := model.RunManifest{
-		ID:              id,
-		Suite:           req.Suite.Name,
-		StartedAt:       started,
-		Status:          model.RunRunning,
-		GauntletVersion: req.Version,
-		GoVersion:       runtime.Version(),
-		OS:              runtime.GOOS,
-		Arch:            runtime.GOARCH,
-		GitVersion:      gitVersion(),
-		Workspace:       req.Workspace.Kind(),
-		Sandbox:         req.Sandbox.Kind(),
-		SandboxNet:      req.Sandbox.Network(),
-		Trials:          req.Trials,
-		Parallel:        req.Parallel,
-		ConfigHash:      req.ConfigHash,
+		ID:                 id,
+		Suite:              req.Suite.Name,
+		StartedAt:          started,
+		Status:             model.RunRunning,
+		GauntletVersion:    req.Version,
+		GoVersion:          runtime.Version(),
+		OS:                 runtime.GOOS,
+		Arch:               runtime.GOARCH,
+		GitVersion:         gitVersion(),
+		Workspace:          req.Workspace.Kind(),
+		Sandbox:            req.Sandbox.Kind(),
+		SandboxNet:         req.Sandbox.Network(),
+		SandboxMemoryBytes: req.Sandbox.MemoryBytes(),
+		Trials:             req.Trials,
+		Parallel:           req.Parallel,
+		ConfigHash:         req.ConfigHash,
 	}
 	for _, e := range req.Suite.Entries {
 		m.Tasks = append(m.Tasks, model.TaskRef{ID: e.Task.ID, Repo: redactRepo(e.Task.Repo), Commit: e.Task.Commit, SpecHash: e.SpecHash})

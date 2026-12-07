@@ -16,6 +16,9 @@ type Runner interface {
 	// value, or empty when no sandbox applies one (sandbox: none runs the
 	// agent on the host network, which no mode here describes).
 	Network() model.SandboxNet
+	// MemoryBytes is the per-Run memory budget passed to the sandbox, or 0
+	// when none is passed and the sandbox's own default applies.
+	MemoryBytes() int64
 	Available(ctx context.Context) bool
 	Run(ctx context.Context, spec proc.Spec) (Result, error)
 }
@@ -40,6 +43,8 @@ type noneRunner struct{}
 func (noneRunner) Kind() model.SandboxKind { return model.SandboxNone }
 
 func (noneRunner) Network() model.SandboxNet { return "" }
+
+func (noneRunner) MemoryBytes() int64 { return 0 }
 
 func (noneRunner) Available(ctx context.Context) bool { return true }
 

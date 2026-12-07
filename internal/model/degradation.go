@@ -1,5 +1,13 @@
 package model
 
+import (
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+)
+
 // Degradation is recorded as two independent facts, never collapsed into one
 // flag. A real worktree with no confinement and a bare checkout with no
 // confinement are different risks.
@@ -39,6 +47,68 @@ func (n SandboxNet) Valid() bool {
 		return true
 	}
 	return false
+}
+
+// FormatBytes renders a byte count the way a run option was written, so a
+// manifest, a report header and a compare warning all name the same budget
+// with the same text. It is display only: the stored value stays exact bytes.
+// The largest unit that fits is used, whole when possible and one decimal
+// otherwise, so 1536MiB reads as 1.5GiB rather than 1536MiB.
+func FormatBytes(n int64) string {
+	units := []struct {
+		suffix string
+		factor int64
+	}{
+		{"GiB", 1 << 30},
+		{"MiB", 1 << 20},
+		{"KiB", 1 << 10},
+	}
+	for _, u := range units {
+		if n < u.factor {
+			continue
+		}
+		if n%u.factor == 0 {
+			return fmt.Sprintf("%d%s", n/u.factor, u.suffix)
+		}
+		return fmt.Sprintf("%.1f%s", float64(n)/float64(u.factor), u.suffix)
+	}
+	return fmt.Sprintf("%dB", n)
+}
+
+// ParseBytes reads a byte size such as 48GiB, 512MiB, 1024KiB or a plain
+// number of bytes, and returns the exact byte count. Only whole units are
+// accepted: a memory budget with a fraction is a mistake worth surfacing, not
+// a value worth silently rounding.
+func ParseBytes(s string) (int64, error) {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return 0, errors.New("empty size")
+	}
+	multiplier := int64(1)
+	for _, unit := range []struct {
+		suffix string
+		factor int64
+	}{
+		{"GiB", 1 << 30}, {"MiB", 1 << 20}, {"KiB", 1 << 10},
+		{"GB", 1_000_000_000}, {"MB", 1_000_000}, {"KB", 1_000}, {"B", 1},
+	} {
+		if len(t) > len(unit.suffix) && strings.EqualFold(t[len(t)-len(unit.suffix):], unit.suffix) {
+			multiplier = unit.factor
+			t = strings.TrimSpace(t[:len(t)-len(unit.suffix)])
+			break
+		}
+	}
+	n, err := strconv.ParseInt(t, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("size %q is not a whole number of bytes", s)
+	}
+	if n < 0 {
+		return 0, fmt.Errorf("size %q is negative", s)
+	}
+	if n > math.MaxInt64/multiplier {
+		return 0, fmt.Errorf("size %q is too large", s)
+	}
+	return n * multiplier, nil
 }
 
 // Violation is a safety event reported by a sandbox. It is data, not a verdict:

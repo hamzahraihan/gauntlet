@@ -216,6 +216,12 @@ func driftWarnings(current, baseline model.RunManifest) []string {
 	if bn, cn := effectiveNet(baseline), effectiveNet(current); bn != cn {
 		out = append(out, fmt.Sprintf("sandbox net changed: %s -> %s", bn, cn))
 	}
+	// A changed memory budget changes what the agent was allowed to do, so it
+	// is drift of the same class as the network mode: warn, never reclassify
+	// the cell. Empty and zero both mean "no budget recorded".
+	if cur, base := current.SandboxMemoryBytes, baseline.SandboxMemoryBytes; cur != base {
+		out = append(out, fmt.Sprintf("sandbox memory changed: %s -> %s", memoryLabel(base), memoryLabel(cur)))
+	}
 	if current.GauntletVersion != baseline.GauntletVersion {
 		out = append(out, fmt.Sprintf("gauntlet version changed: %s -> %s", baseline.GauntletVersion, current.GauntletVersion))
 	}
@@ -246,6 +252,14 @@ func effectiveNet(m model.RunManifest) string {
 		return string(model.SandboxNetOff)
 	}
 	return "none"
+}
+
+// memoryLabel names a recorded budget, or "default" when the run passed none.
+func memoryLabel(b int64) string {
+	if b <= 0 {
+		return "default"
+	}
+	return model.FormatBytes(b)
 }
 
 func shortHash(h string) string {

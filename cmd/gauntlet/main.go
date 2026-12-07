@@ -88,6 +88,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	parallel := fs.Int("parallel", 0, "parallel trials (default: config)")
 	requireSandbox := fs.Bool("require-sandbox", false, "fail if antakarsa and agentbox are not both in use")
 	sandboxNet := fs.String("sandbox-net", "", "agentbox network mode: off, on, install, proxy (default off)")
+	sandboxMem := fs.String("sandbox-memory", "", "agentbox per-run memory budget, e.g. 48GiB (default: agentbox's own 2GiB)")
 	strict := fs.Bool("strict", false, "fail a trial that reports a safety violation")
 	offline := fs.Bool("offline", false, "never fetch repositories")
 	// The documented form is `run <suite> --flags`, but flag.Parse stops at
@@ -107,6 +108,21 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	if !netMode.Valid() {
 		fmt.Fprintf(stderr, "run: --sandbox-net %q must be one of off, on, install, proxy\n", *sandboxNet)
 		return 2
+	}
+	var memoryBytes int64
+	if *sandboxMem != "" {
+		parsed, perr := model.ParseBytes(*sandboxMem)
+		switch {
+		case perr != nil:
+			fmt.Fprintf(stderr, "run: --sandbox-memory %v\n", perr)
+			return 2
+		case parsed == 0:
+			// Passing 0 to agentbox means unlimited, which is a real choice
+			// but a dangerous default to reach by typo, so it must be spelled.
+			fmt.Fprintf(stderr, "run: --sandbox-memory 0 would ask the sandbox for no memory budget; omit the flag to leave the default\n")
+			return 2
+		}
+		memoryBytes = parsed
 	}
 
 	cfg, err := config.Load(*configPath)
@@ -148,7 +164,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "warning: antakarsa not found; workspace is git-worktree (degraded)")
 	}
 	sb := sandbox.None()
-	if a := sandbox.AgentboxWithNet(netMode); a.Available(context.Background()) {
+	if a := sandbox.AgentboxWithLimits(netMode, memoryBytes); a.Available(context.Background()) {
 		sb = a
 	} else {
 		fmt.Fprintln(stderr, "warning: agentbox not available; sandbox is none (degraded)")
@@ -159,6 +175,13 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	// applied. Off (or unset) keeps the usual degraded Windows run working.
 	if netMode != "" && netMode != model.SandboxNetOff && sb.Kind() != model.SandboxAgentbox {
 		fmt.Fprintf(stderr, "run: --sandbox-net %s needs agentbox, but agentbox is not available (sandbox: none)\n", netMode)
+		return 2
+	}
+	// Same rule for a memory budget: agentbox is the only thing that can
+	// enforce it, and recording a budget on an unconfined run would be a
+	// promise nothing kept.
+	if memoryBytes > 0 && sb.Kind() != model.SandboxAgentbox {
+		fmt.Fprintf(stderr, "run: --sandbox-memory needs agentbox, but agentbox is not available (sandbox: none)\n")
 		return 2
 	}
 
@@ -524,6 +547,7 @@ run flags:
   --parallel N          concurrent trials (default: config, 2)
   --require-sandbox     fail unless antakarsa and agentbox are both in use
   --sandbox-net MODE    agentbox network mode: off, on, install, proxy (default off)
+  --sandbox-memory SIZE agentbox per-run memory budget, e.g. 48GiB (default: agentbox's own)
   --strict              fail a trial that reports a safety violation
   --offline             never fetch repositories
 

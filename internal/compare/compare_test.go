@@ -287,3 +287,44 @@ func TestSandboxNetDriftWarns(t *testing.T) {
 		t.Fatalf("Warnings = %v, want none", rep.Warnings)
 	}
 }
+
+// A memory budget is a confinement fact of the same class as the network mode:
+// growing it is drift worth warning about, never a reason to reclassify a cell.
+func TestSandboxMemoryDriftWarns(t *testing.T) {
+	cur := run("cur", "smoke", cell("t1", "p1", 3, 3))
+	cur.Manifest.Sandbox = model.SandboxAgentbox
+	cur.Manifest.SandboxNet = model.SandboxNetProxy
+	cur.Manifest.SandboxMemoryBytes = 48 << 30
+	base := run("base", "smoke", cell("t1", "p1", 3, 3))
+	base.Manifest.Sandbox = model.SandboxAgentbox
+	base.Manifest.SandboxNet = model.SandboxNetProxy
+	// Baseline predates the field: no budget was passed, agentbox's own
+	// default applied.
+	rep, err := Compare(cur, base)
+	if err != nil {
+		t.Fatalf("Compare: %v", err)
+	}
+	if rep.ExitCode != 0 {
+		t.Fatalf("ExitCode = %d, want 0 (drift is a warning)\n%+v", rep.ExitCode, rep)
+	}
+	found := false
+	for _, w := range rep.Warnings {
+		if w == "sandbox memory changed: default -> 48GiB" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("Warnings = %v, want sandbox memory drift", rep.Warnings)
+	}
+
+	base.Manifest.SandboxMemoryBytes = 48 << 30
+	rep, err = Compare(cur, base)
+	if err != nil {
+		t.Fatalf("Compare: %v", err)
+	}
+	for _, w := range rep.Warnings {
+		if strings.Contains(w, "sandbox memory") {
+			t.Fatalf("Warnings = %v, want no memory drift when equal", rep.Warnings)
+		}
+	}
+}

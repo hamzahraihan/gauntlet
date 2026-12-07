@@ -27,18 +27,42 @@ func Agentbox() Runner { return AgentboxWithNet(model.SandboxNetOff) }
 // never a fallback. Callers that take the mode from a user still validate it
 // first so a typo is a clean error, not a silently offline agent.
 func AgentboxWithNet(net model.SandboxNet) Runner {
+	return AgentboxWithLimits(net, 0)
+}
+
+// AgentboxWithLimits is AgentboxWithNet plus a per-Run memory budget in bytes.
+// Zero means no budget is passed and agentbox's own default applies, which is
+// deliberately not the same statement as "unlimited".
+//
+// The budget has to be passed by Gauntlet rather than left to the host config
+// because agentbox's default counts summed virtual size, not resident memory:
+// bun, and so opencode, reserves ~18 GiB of address space for a trivial run and
+// is killed as budget_exceeded under the 2 GiB default. See ADR 0008.
+func AgentboxWithLimits(net model.SandboxNet, memoryBytes int64) Runner {
 	if !net.Valid() || net == "" {
 		net = model.SandboxNetOff
 	}
-	return agentboxRunner{bin: "agentbox", net: net}
+	if memoryBytes < 0 {
+		memoryBytes = 0
+	}
+	return agentboxRunner{bin: "agentbox", net: net, memoryBytes: memoryBytes}
 }
 
 type agentboxRunner struct {
-	bin string
-	net model.SandboxNet
+	bin         string
+	net         model.SandboxNet
+	memoryBytes int64
 }
 
 func (agentboxRunner) Kind() model.SandboxKind { return model.SandboxAgentbox }
+
+// MemoryBytes reports the budget argv will pass, 0 meaning "nothing passed".
+func (r agentboxRunner) MemoryBytes() int64 {
+	if r.memoryBytes < 0 {
+		return 0
+	}
+	return r.memoryBytes
+}
 
 // Network reports the mode argv will pass. A runner built by hand in tests
 // may leave net empty, which means off, agentbox's own default.
@@ -98,6 +122,11 @@ func (r agentboxRunner) argv(spec proc.Spec) []string {
 	// --net is always explicit, off included, so the recorded mode is the
 	// mode that ran even if agentbox's own default ever changes.
 	args := []string{r.bin, "run", "--project", spec.Dir, "--json", "--net", string(r.Network())}
+	if r.memoryBytes > 0 {
+		// Always a CLI flag, never a host config edit: an override on the
+		// command line applies whatever the machine's config says.
+		args = append(args, "--memory-limit", strconv.FormatInt(r.memoryBytes, 10))
+	}
 	if spec.Timeout > 0 {
 		// Let agentbox enforce the wall clock so it can report timed_out in its
 		// own event stream; our kill is a backstop only.

@@ -80,6 +80,62 @@ budgets:
 	}
 }
 
+func TestRunRejectsBadSandboxMemory(t *testing.T) {
+	cases := map[string]string{
+		"48.5GiB": "not a whole number of bytes",
+		"lots":    "not a whole number of bytes",
+		"0":       "would ask the sandbox for no memory budget",
+		"0GiB":    "would ask the sandbox for no memory budget",
+	}
+	for value, want := range cases {
+		var out, errOut bytes.Buffer
+		code := runCLI([]string{"run", "smoke", "--sandbox-memory", value}, &out, &errOut)
+		if code != 2 {
+			t.Errorf("--sandbox-memory %s: exit = %d, want 2; stderr = %s", value, code, errOut.String())
+			continue
+		}
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("--sandbox-memory %s: stderr = %q, want %q", value, errOut.String(), want)
+		}
+	}
+}
+
+// A budget nothing can enforce must not be recorded as if it applied, which is
+// the same rule the network mode follows.
+func TestRunSandboxMemoryWithoutAgentboxIsRejected(t *testing.T) {
+	if sandbox.Agentbox().Available(context.Background()) {
+		t.Skip("agentbox is available on this machine")
+	}
+	dir := t.TempDir()
+	t.Chdir(dir)
+	write(t, "gauntlet.yaml", `schema: 1
+profiles:
+  - name: fake
+    agent: fake
+    command: 'fake {{prompt_file}}'
+`)
+	write(t, "suites/smoke/task.yaml", `schema: 1
+id: task
+repo: `+dir+`
+commit: `+strings.Repeat("a", 40)+`
+prompt: "do it"
+success:
+  command: "exit 1"
+  timeout: 30s
+budgets:
+  wall_time: 1m
+`)
+
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"run", "smoke", "--sandbox-memory", "48GiB"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2; stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "--sandbox-memory needs agentbox") {
+		t.Errorf("stderr = %q", errOut.String())
+	}
+}
+
 func TestReorderFlagsLetsParseSucceedInDocumentedOrder(t *testing.T) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	trials := fs.Int("trials", 0, "")

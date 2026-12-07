@@ -114,6 +114,39 @@ func TestAgentboxArgvPassesNetMode(t *testing.T) {
 }
 
 // An unrecognised mode must fail closed to off, never reach agentbox as-is.
+func TestAgentboxArgvPassesMemoryBudget(t *testing.T) {
+	r := AgentboxWithLimits(model.SandboxNetProxy, 48*(1<<30)).(agentboxRunner)
+	argv := r.argv(proc.Spec{Command: "true", Dir: "/tmp/x", Timeout: 5 * time.Second})
+	want := []string{"agentbox", "run", "--project", "/tmp/x", "--json", "--net", "proxy",
+		"--memory-limit", "51539607552", "--timeout", "5", "--", "/bin/sh", "-c", "true"}
+	if strings.Join(argv, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("argv = %q, want %q", argv, want)
+	}
+	if got := r.MemoryBytes(); got != 48*(1<<30) {
+		t.Errorf("MemoryBytes() = %d", got)
+	}
+}
+
+// No budget means no flag at all: agentbox's own default must stay in force,
+// and the argv shape for a default run must not change.
+func TestAgentboxArgvOmitsMemoryBudgetByDefault(t *testing.T) {
+	for _, r := range []Runner{
+		Agentbox(),
+		AgentboxWithNet(model.SandboxNetProxy),
+		AgentboxWithLimits(model.SandboxNetOff, 0),
+		AgentboxWithLimits(model.SandboxNetOff, -1),
+	} {
+		a := r.(agentboxRunner)
+		argv := a.argv(proc.Spec{Command: "true", Dir: "/tmp/x"})
+		if strings.Contains(strings.Join(argv, " "), "--memory-limit") {
+			t.Errorf("%T argv carried a budget: %q", r, argv)
+		}
+		if got := a.MemoryBytes(); got != 0 {
+			t.Errorf("MemoryBytes() = %d, want 0", got)
+		}
+	}
+}
+
 func TestAgentboxWithNetFailsClosed(t *testing.T) {
 	for _, mode := range []model.SandboxNet{"", "unrestricted", "ON"} {
 		r, ok := AgentboxWithNet(mode).(agentboxRunner)

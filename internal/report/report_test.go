@@ -103,6 +103,35 @@ func TestRenderShowsSandboxNetWhenRecorded(t *testing.T) {
 	}
 }
 
+// A recorded budget appears beside the network mode, in the same units the run
+// option used, and its absence leaves the header untouched.
+func TestRenderShowsSandboxMemoryWhenRecorded(t *testing.T) {
+	res := sampleResult()
+	res.Manifest.SandboxNet = model.SandboxNetProxy
+	res.Manifest.SandboxMemoryBytes = 48 << 30
+
+	out, err := Render(res)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if !strings.Contains(out, "sandbox-net: proxy  sandbox-memory: 48GiB") {
+		t.Errorf("Render header missing sandbox-memory:\n%s", out)
+	}
+	md, err := Markdown(res)
+	if err != nil {
+		t.Fatalf("Markdown: %v", err)
+	}
+	if !strings.Contains(md, "sandbox-memory: 48GiB") {
+		t.Errorf("Markdown header missing sandbox-memory:\n%s", md)
+	}
+
+	res.Manifest.SandboxMemoryBytes = 0
+	out, _ = Render(res)
+	if strings.Contains(out, "sandbox-memory") {
+		t.Errorf("Render showed a budget with none recorded:\n%s", out)
+	}
+}
+
 func TestRenderAllNotRunCell(t *testing.T) {
 	res := model.RunResult{
 		Manifest: testManifest("run-empty", model.WorkspaceAntakarsa, model.SandboxAgentbox),

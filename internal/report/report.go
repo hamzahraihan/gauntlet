@@ -257,10 +257,14 @@ func orDash(s string) string {
 // sandboxNetSuffix extends the header line only when a network mode was
 // recorded, so reports of older or unconfined runs keep their exact shape.
 func sandboxNetSuffix(m model.RunManifest) string {
-	if m.SandboxNet == "" {
-		return ""
+	suffix := ""
+	if m.SandboxNet != "" {
+		suffix += "  sandbox-net: " + string(m.SandboxNet)
 	}
-	return "  sandbox-net: " + string(m.SandboxNet)
+	if m.SandboxMemoryBytes > 0 {
+		suffix += "  sandbox-memory: " + model.FormatBytes(m.SandboxMemoryBytes)
+	}
+	return suffix
 }
 
 func kindOrUnknown(s string) string {
