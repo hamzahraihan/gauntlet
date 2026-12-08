@@ -144,6 +144,21 @@ Network and memory inside the sandbox are explicit run options (ADRs 0006 and 00
 
 `gauntlet serve-mcp` serves the same CLI over the Model Context Protocol on stdio: `validate`, `run` and `report` as tools, so an agent can drive Gauntlet directly. It speaks the handshake-based protocol revisions up to `2025-11-25`; the `2026-07-28` revision is not implemented yet (ADR 0010).
 
+Register it in an MCP client, for example in `opencode.json`:
+
+```json
+{
+  "mcp": {
+    "gauntlet": {
+      "type": "local",
+      "command": ["gauntlet", "serve-mcp"]
+    }
+  }
+}
+```
+
+Use an absolute path to the binary when `gauntlet` is not on `PATH`.
+
 ## Tracing
 
 Spans for run → trial → success-command export over OTLP/HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set. With no endpoint, tracing is a no-op and local runs stay offline. SQLite under `.gauntlet/` remains the score store; there is no span table or local viewer in v1.
