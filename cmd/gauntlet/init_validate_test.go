@@ -113,6 +113,49 @@ budgets:
 	}
 }
 
+func TestValidateScopesToANamedSuite(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	write(t, "gauntlet.yaml", `schema: 1
+profiles:
+  - name: fake
+    agent: fake
+    command: 'fake {{prompt_file}}'
+`)
+	valid := `schema: 1
+id: task
+repo: ` + dir + `
+commit: ` + strings.Repeat("a", 40) + `
+prompt: "do it"
+success:
+  command: "exit 1"
+  timeout: 30s
+budgets:
+  wall_time: 10m
+`
+	write(t, "suites/smoke/task.yaml", valid)
+	// A short commit is invalid, so this suite cannot load.
+	write(t, "suites/broken/bad.yaml", strings.Replace(valid, strings.Repeat("a", 40), "abc", 1))
+
+	cases := []struct {
+		name string
+		args []string
+		want int
+	}{
+		{"named valid suite", []string{"validate", "smoke"}, 0},
+		{"named broken suite", []string{"validate", "broken"}, 2},
+		{"unknown suite", []string{"validate", "nope"}, 2},
+		{"all suites", []string{"validate"}, 1},
+		{"too many arguments", []string{"validate", "smoke", "broken"}, 2},
+	}
+	for _, c := range cases {
+		var out, errOut bytes.Buffer
+		if got := runCLI(c.args, &out, &errOut); got != c.want {
+			t.Errorf("%s: exit = %d, want %d; stdout = %s stderr = %s", c.name, got, c.want, out.String(), errOut.String())
+		}
+	}
+}
+
 func TestValidateDeepRejectsAGiveAwayTask(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)

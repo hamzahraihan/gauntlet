@@ -545,7 +545,7 @@ func usage(w io.Writer) {
 
 usage:
   gauntlet init [--config PATH]
-  gauntlet validate [--config PATH] [--deep] [--offline]
+  gauntlet validate [suite] [--config PATH] [--deep] [--offline]
   gauntlet run <suite> [flags]
   gauntlet report [run-id]
   gauntlet baseline set <run-id>

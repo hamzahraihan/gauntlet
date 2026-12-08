@@ -20,8 +20,9 @@ import (
 )
 
 // cmdValidate checks every task and profile combination without running an
-// agent. --deep additionally provisions a checkout and proves the task does
-// not already pass, which is the one check that needs a repository and network.
+// agent. A suite name scopes it to one suite; --deep additionally provisions a
+// checkout and proves the task does not already pass, which is the one check
+// that needs a repository and network.
 func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("validate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -34,24 +35,30 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if fs.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: gauntlet validate [--config PATH] [--deep] [--offline]")
+	if fs.NArg() > 1 {
+		fmt.Fprintln(stderr, "usage: gauntlet validate [suite] [--config PATH] [--deep] [--offline]")
 		return 2
 	}
+	named := fs.NArg() == 1
 
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "config: %v\n", err)
 		return 2
 	}
-	names, err := suite.Discover(suitesDir)
-	if err != nil {
-		fmt.Fprintf(stderr, "suites: %v\n", err)
-		return 2
-	}
-	if len(names) == 0 {
-		fmt.Fprintf(stderr, "validate: no suites under %s/; run `gauntlet init`\n", suitesDir)
-		return 1
+	var names []string
+	if named {
+		names = []string{fs.Arg(0)}
+	} else {
+		names, err = suite.Discover(suitesDir)
+		if err != nil {
+			fmt.Fprintf(stderr, "suites: %v\n", err)
+			return 2
+		}
+		if len(names) == 0 {
+			fmt.Fprintf(stderr, "validate: no suites under %s/; run `gauntlet init`\n", suitesDir)
+			return 1
+		}
 	}
 
 	var problems []string
@@ -59,6 +66,12 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	for _, name := range names {
 		s, err := suite.Load(suitesDir, name)
 		if err != nil {
+			// A named suite that cannot be read is bad input (like `run`), not
+			// a validation problem to collect alongside the others.
+			if named {
+				fmt.Fprintf(stderr, "suite: %v\n", err)
+				return 2
+			}
 			problems = append(problems, fmt.Sprintf("suite %s: %v", name, err))
 			continue
 		}
