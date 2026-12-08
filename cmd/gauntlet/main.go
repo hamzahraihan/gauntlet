@@ -21,6 +21,7 @@ import (
 
 	"github.com/hamzahraihan/gauntlet/internal/compare"
 	"github.com/hamzahraihan/gauntlet/internal/config"
+	"github.com/hamzahraihan/gauntlet/internal/mcp"
 	"github.com/hamzahraihan/gauntlet/internal/model"
 	"github.com/hamzahraihan/gauntlet/internal/report"
 	"github.com/hamzahraihan/gauntlet/internal/run"
@@ -75,6 +76,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return cmdInit(args[1:], stdout, stderr)
 	case "validate":
 		return cmdValidate(args[1:], stdout, stderr)
+	case "serve-mcp":
+		return cmdServeMCP(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -284,6 +287,35 @@ func reorderFlags(fs *flag.FlagSet, args []string) []string {
 		}
 	}
 	return append(flags, positional...)
+}
+
+// cmdServeMCP serves the CLI over the Model Context Protocol on stdio. stdout
+// carries only protocol messages; every tool call is captured in memory and
+// returned as its result.
+func cmdServeMCP(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("serve-mcp", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "usage: gauntlet serve-mcp")
+		return 2
+	}
+	srv := mcp.Server{
+		In:       os.Stdin,
+		Out:      stdout,
+		Version:  version(),
+		Dispatch: runCLI,
+	}
+	if err := srv.Serve(); err != nil {
+		fmt.Fprintf(stderr, "serve-mcp: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 func cmdReport(args []string, stdout, stderr io.Writer) int {
@@ -590,6 +622,7 @@ usage:
   gauntlet report [run-id]
   gauntlet baseline set <run-id>
   gauntlet compare <run-id> [--baseline <run-id>]
+  gauntlet serve-mcp
 
 compare flags:
   --baseline RUN_ID     baseline run (default: stored baseline for the suite)

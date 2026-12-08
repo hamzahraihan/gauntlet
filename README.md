@@ -140,6 +140,10 @@ With `--net proxy`, agentbox also requires a non-empty proxy allow list and at l
 
 Network and memory inside the sandbox are explicit run options (ADRs 0006 and 0008): `--sandbox-net off|on|install|proxy`, off by default, passed to agentbox as `--net` on every sandboxed trial; and `--sandbox-memory SIZE`, unset by default, passed as `--memory-limit`. Both are recorded in the manifest as `sandbox_net` and `sandbox_memory_bytes` and shown beside `sandbox: agentbox` in every report. A hosted model in WSL2 runs with, for example, `gauntlet run fixtures --sandbox-net proxy --sandbox-memory 48GiB` — proxy only reaches hosts in the machine's agentbox proxy allow list, which Gauntlet does not manage. Asking for a non-off mode or a budget where agentbox is unavailable is rejected (exit 2) rather than silently running the agent on the host network with no limit; plain off/unset keeps the usual degraded Windows behaviour. `--offline` is separate: it governs repository fetching by Gauntlet, not the agent's network.
 
+## MCP server
+
+`gauntlet serve-mcp` serves the same CLI over the Model Context Protocol on stdio: `validate`, `run` and `report` as tools, so an agent can drive Gauntlet directly. It speaks the handshake-based protocol revisions up to `2025-11-25`; the `2026-07-28` revision is not implemented yet (ADR 0010).
+
 ## Tracing
 
 Spans for run → trial → success-command export over OTLP/HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set. With no endpoint, tracing is a no-op and local runs stay offline. SQLite under `.gauntlet/` remains the score store; there is no span table or local viewer in v1.

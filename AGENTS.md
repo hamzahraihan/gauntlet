@@ -51,7 +51,7 @@ Pass rate is passed trials over all trials that ran. Trials that never started a
 
 - **Core runner and CLI: Go.** Single static binary, simple concurrency, and it avoids adding another Rust build.
 - **Agent invocation: declarative.** A profile is a command template in `gauntlet.yaml`; Go spawns it one-shot and waits for exit. TypeScript stays off the critical path.
-- **MCP server: TypeScript** (official MCP SDK), later. The unscoped npm name is taken, so any published package is scoped.
+- **MCP server: Go** (`internal/mcp`, standard library only), served as `gauntlet serve-mcp` over stdio JSON-RPC. AGENTS.md originally planned TypeScript with the official SDK; ADR 0010 records why that changed. The unscoped npm name is taken, so any published package is scoped.
 - **Storage: SQLite.** Runs, trials, scores and baselines under `.gauntlet/gauntlet.db`.
 - **Tracing: OpenTelemetry.** v1 emits spans for run → trial → success-command execution only; agent-step and tool-call spans wait for a profile with a structured output mode. Spans export over OTLP/HTTP when an endpoint is configured and are a no-op otherwise, so local runs and tests stay offline. Viewable in Langfuse; no local viewer or span table in v1 (ADR 0005).
 - **Dashboard: later.** Optional small React app. Not needed for v1.
@@ -102,7 +102,7 @@ gauntlet run <suite> --profiles a,b --trials 3 [--parallel 2] [--require-sandbox
 gauntlet report [run-id]                   # table: pass rate (N, interval), cost, time, violations
 gauntlet baseline set <run-id>             # one baseline per suite
 gauntlet compare <run-id> [--baseline <run-id>]  # 0 clean, 1 regression, 2 invalid/insufficient input
-gauntlet serve-mcp                         # later: MCP server exposing run/report tools
+gauntlet serve-mcp                         # MCP server over stdio: validate, run, report tools
 ```
 
 Defaults: `--trials 3`, `--parallel 2`, both recorded in the run manifest because wall time is scored.
