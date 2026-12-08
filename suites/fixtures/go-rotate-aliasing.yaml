@@ -1,0 +1,13 @@
+schema: 1
+id: go-rotate-aliasing
+repo: https://github.com/hamzahraihan/gauntlet-fixtures
+commit: c0af7f550375090de873d21c300765c6178b271f
+prompt: "Fix slicesx.Rotate: the slice it returns shares its backing array with the input, so mutating the result changes the caller's slice. Return an independent copy. Do not edit tests. Stop when go test ./slicesx passes."
+success:
+  command: "go test ./slicesx"
+  timeout: 180s
+protected:
+  - "**/*_test.go"
+budgets:
+  wall_time: 8m
+tags: [go, bugfix]
