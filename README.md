@@ -24,6 +24,7 @@ go build -o gauntlet ./cmd/gauntlet
 ./gauntlet init                    # gauntlet.yaml + suites/
 ./gauntlet validate --deep         # reject tasks that already pass
 ./gauntlet run fixtures --trials 3 --parallel 2
+./gauntlet run fixtures --task ts-deep-merge --trials 3   # one task only
 ./gauntlet run public   --trials 3 --parallel 2
 ./gauntlet report                  # latest run
 ```

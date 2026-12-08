@@ -90,6 +90,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", "gauntlet.yaml", "config file")
 	profileNames := fs.String("profiles", "", "comma-separated profile names (default: all)")
+	taskIDs := fs.String("task", "", "comma-separated task ids (default: all in the suite)")
 	trials := fs.Int("trials", 0, "trials per cell (default: config)")
 	parallel := fs.Int("parallel", 0, "parallel trials (default: config)")
 	requireSandbox := fs.Bool("require-sandbox", false, "fail if antakarsa and agentbox are not both in use")
@@ -150,6 +151,10 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	s, err := suite.Load(suitesDir, suiteName)
 	if err != nil {
 		fmt.Fprintf(stderr, "suite: %v\n", err)
+		return 2
+	}
+	if err := selectTasks(s, *taskIDs); err != nil {
+		fmt.Fprintf(stderr, "run: %v\n", err)
 		return 2
 	}
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
@@ -523,6 +528,41 @@ func selectProfiles(all []model.Profile, names string) ([]model.Profile, error) 
 	return out, nil
 }
 
+// selectTasks narrows the suite to the given comma-separated task ids. An
+// empty list keeps every task; naming an id the suite does not contain is an
+// input error, not a silently smaller run.
+func selectTasks(s *suite.Suite, ids string) error {
+	if strings.TrimSpace(ids) == "" {
+		return nil
+	}
+	available := map[string]bool{}
+	for _, e := range s.Entries {
+		available[e.Task.ID] = true
+	}
+	want := map[string]bool{}
+	for _, id := range strings.Split(ids, ",") {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if !available[id] {
+			return fmt.Errorf("unknown task %q", id)
+		}
+		want[id] = true
+	}
+	if len(want) == 0 {
+		return errors.New("--task lists no task ids")
+	}
+	kept := make([]suite.Entry, 0, len(s.Entries))
+	for _, e := range s.Entries {
+		if want[e.Task.ID] {
+			kept = append(kept, e)
+		}
+	}
+	s.Entries = kept
+	return nil
+}
+
 func fileHash(path string) string {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -557,6 +597,7 @@ compare flags:
 run flags:
   --config PATH         config file (default gauntlet.yaml)
   --profiles a,b        profiles to run (default: all)
+  --task a,b            only these task ids (default: all in the suite)
   --trials N            trials per cell (default: config, 3)
   --parallel N          concurrent trials (default: config, 2)
   --require-sandbox     fail unless antakarsa and agentbox are both in use

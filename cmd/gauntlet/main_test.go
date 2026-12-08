@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hamzahraihan/gauntlet/internal/model"
 	"github.com/hamzahraihan/gauntlet/internal/sandbox"
+	"github.com/hamzahraihan/gauntlet/internal/suite"
 )
 
 func TestReorderFlagsAcceptsSuiteBeforeFlags(t *testing.T) {
@@ -144,5 +146,72 @@ func TestReorderFlagsLetsParseSucceedInDocumentedOrder(t *testing.T) {
 	}
 	if fs.NArg() != 1 || fs.Arg(0) != "smoke" || *trials != 3 {
 		t.Fatalf("NArg=%d arg0=%q trials=%d", fs.NArg(), fs.Arg(0), *trials)
+	}
+}
+
+func TestSelectTasksNarrowsTheSuite(t *testing.T) {
+	newSuite := func() *suite.Suite {
+		return &suite.Suite{Name: "s", Entries: []suite.Entry{
+			{Task: model.Task{ID: "a"}},
+			{Task: model.Task{ID: "b"}},
+			{Task: model.Task{ID: "c"}},
+		}}
+	}
+
+	s := newSuite()
+	if err := selectTasks(s, "c, a"); err != nil {
+		t.Fatalf("selectTasks: %v", err)
+	}
+	var kept []string
+	for _, e := range s.Entries {
+		kept = append(kept, e.Task.ID)
+	}
+	if !reflect.DeepEqual(kept, []string{"a", "c"}) {
+		t.Errorf("kept %v, want [a c] in suite order", kept)
+	}
+
+	s = newSuite()
+	if err := selectTasks(s, ""); err != nil || len(s.Entries) != 3 {
+		t.Errorf("empty filter: err=%v entries=%d, want all 3", err, len(s.Entries))
+	}
+
+	s = newSuite()
+	if err := selectTasks(s, "a,nope"); err == nil || !strings.Contains(err.Error(), `unknown task "nope"`) {
+		t.Errorf("err = %v, want unknown task", err)
+	}
+
+	if err := selectTasks(newSuite(), ","); err == nil || !strings.Contains(err.Error(), "lists no task ids") {
+		t.Errorf("err = %v, want no task ids", err)
+	}
+}
+
+func TestRunRejectsUnknownTask(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	write(t, "gauntlet.yaml", `schema: 1
+profiles:
+  - name: fake
+    agent: fake
+    command: 'fake {{prompt_file}}'
+`)
+	write(t, "suites/smoke/task.yaml", `schema: 1
+id: task
+repo: `+dir+`
+commit: `+strings.Repeat("a", 40)+`
+prompt: "do it"
+success:
+  command: "exit 1"
+  timeout: 30s
+budgets:
+  wall_time: 1m
+`)
+
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"run", "smoke", "--task", "nope"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2; stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), `unknown task "nope"`) {
+		t.Errorf("stderr = %q", errOut.String())
 	}
 }
