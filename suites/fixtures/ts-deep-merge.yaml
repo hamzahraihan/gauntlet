@@ -1,0 +1,13 @@
+schema: 1
+id: ts-deep-merge
+repo: https://github.com/hamzahraihan/gauntlet-fixtures
+commit: 4750a92b665d764b4ca699ba303638810b5fa775
+prompt: "Fix deepMerge so nested plain objects merge recursively: a key present in both the target and the source keeps the target's sibling keys, and the source's value wins on conflict. Do not edit tests. Stop when node --test ts/deepmerge.test.ts passes."
+success:
+  command: "node --test ts/deepmerge.test.ts"
+  timeout: 180s
+protected:
+  - "**/*.test.ts"
+budgets:
+  wall_time: 8m
+tags: [typescript, bugfix]
