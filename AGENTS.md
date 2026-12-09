@@ -146,6 +146,13 @@ Defaults: `--trials 3`, `--parallel 2`, both recorded in the run manifest becaus
 - Prefer boring, explicit code over clever abstractions. Small packages, clear interfaces: `Task`, `Profile`, `Runner`, `Scorer`, `Store`, `Reporter`.
 - Document decisions in `docs/decisions/` as short ADRs; language lives in `GLOSSARY.md`.
 
+## Working tips
+
+- Fast loop: `go build ./...` plus `go test ./internal/<touched package>`. Run the full `go test ./...` once before committing; it is slow on an HDD machine.
+- When the MCP server (or any process) may be holding the root `gauntlet.exe`, build to `bin/gauntlet.exe` instead and rebuild the root binary after restarting OpenCode.
+- Treat `.gauntlet/cache/*` clones as disposable: `validate` force-checks them out at task commits, so edit fixtures in a separate clone.
+- Cap output when probing installed CLIs (`... | Select-Object -First N`); one verbose probe can flood the context.
+
 ## First steps for the agent
 
 1. Read this file, then propose a repo layout and the Go module structure before writing code.
