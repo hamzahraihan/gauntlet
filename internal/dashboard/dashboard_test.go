@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hamzahraihan/gauntlet/internal/model"
 	"github.com/hamzahraihan/gauntlet/internal/store"
@@ -16,6 +17,7 @@ import (
 type fakeRuns struct {
 	ids     []string
 	results map[string]model.RunResult
+	spans   map[string][]model.Span
 }
 
 func (f *fakeRuns) List(ctx context.Context) ([]string, error) { return f.ids, nil }
@@ -28,8 +30,12 @@ func (f *fakeRuns) Load(ctx context.Context, runID string) (model.RunResult, err
 	return res, nil
 }
 
+func (f *fakeRuns) LoadSpans(ctx context.Context, runID string) ([]model.Span, error) {
+	return f.spans[runID], nil
+}
+
 func newFake() *fakeRuns {
-	f := &fakeRuns{results: map[string]model.RunResult{}}
+	f := &fakeRuns{results: map[string]model.RunResult{}, spans: map[string][]model.Span{}}
 	for _, r := range []struct{ id, suite string }{
 		{"20261201T000000-aaaaaa", "fixtures"},
 		{"20261202T000000-bbbbbb", "fixtures"},
@@ -39,6 +45,11 @@ func newFake() *fakeRuns {
 		f.results[r.id] = model.RunResult{Manifest: model.RunManifest{
 			ID: r.id, Suite: r.suite, Status: model.RunCompleted,
 		}}
+	}
+	start := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	f.spans["20261202T000000-bbbbbb"] = []model.Span{
+		{SpanID: "1", Name: "run", Start: start, End: start.Add(2 * time.Second)},
+		{SpanID: "2", ParentID: "1", Name: "trial", Start: start, End: start.Add(time.Second)},
 	}
 	return f
 }
@@ -101,6 +112,27 @@ func TestRunPageAndNotFound(t *testing.T) {
 
 	if rec := get(t, h, "/run/missing"); rec.Code != http.StatusNotFound {
 		t.Errorf("GET missing run = %d, want 404", rec.Code)
+	}
+}
+
+func TestTracePageAndNotFound(t *testing.T) {
+	h := New(newFake(), Options{})
+	rec := get(t, h, "/run/20261202T000000-bbbbbb/trace")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET trace page = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"Gauntlet trace: 20261202T000000-bbbbbb", "<pre>", "└─ trial"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("trace page missing %q", want)
+		}
+	}
+
+	if rec := get(t, h, "/run/20261201T000000-aaaaaa/trace"); !strings.Contains(rec.Body.String(), "No spans were recorded") {
+		t.Error("trace page for a run without spans should say so")
+	}
+	if rec := get(t, h, "/run/missing/trace"); rec.Code != http.StatusNotFound {
+		t.Errorf("GET missing trace = %d, want 404", rec.Code)
 	}
 }
 
