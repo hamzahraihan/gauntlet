@@ -11,6 +11,7 @@ import (
 	"html/template"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/hamzahraihan/gauntlet/internal/model"
@@ -56,19 +57,19 @@ type handler struct {
 	opts Options
 }
 
-// recent loads up to Limit runs, newest first, with cells aggregated.
-func (h *handler) recent(ctx context.Context) ([]model.RunResult, error) {
+// recent loads up to opts.Limit runs, newest first, with cells aggregated.
+func (h *handler) recent(ctx context.Context, opts Options) ([]model.RunResult, error) {
 	ids, err := h.runs.List(ctx)
 	if err != nil {
 		return nil, err
 	}
-	results := make([]model.RunResult, 0, h.opts.Limit)
-	for i := len(ids) - 1; i >= 0 && len(results) < h.opts.Limit; i-- {
+	results := make([]model.RunResult, 0, opts.Limit)
+	for i := len(ids) - 1; i >= 0 && len(results) < opts.Limit; i-- {
 		res, err := h.runs.Load(ctx, ids[i])
 		if err != nil {
 			return nil, err
 		}
-		if h.opts.Suite != "" && res.Manifest.Suite != h.opts.Suite {
+		if opts.Suite != "" && res.Manifest.Suite != opts.Suite {
 			continue
 		}
 		res.Cells = run.Aggregate(res.Trials)
@@ -77,8 +78,30 @@ func (h *handler) recent(ctx context.Context) ([]model.RunResult, error) {
 	return results, nil
 }
 
+// options applies the suite and limit query parameters over the defaults.
+func (h *handler) options(r *http.Request) (Options, error) {
+	opts := h.opts
+	q := r.URL.Query()
+	if q.Has("suite") {
+		opts.Suite = q.Get("suite")
+	}
+	if q.Has("limit") {
+		n, err := strconv.Atoi(q.Get("limit"))
+		if err != nil || n < 1 {
+			return Options{}, errors.New("limit must be a positive integer")
+		}
+		opts.Limit = n
+	}
+	return opts, nil
+}
+
 func (h *handler) index(w http.ResponseWriter, r *http.Request) {
-	results, err := h.recent(r.Context())
+	opts, err := h.options(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	results, err := h.recent(r.Context(), opts)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -87,7 +110,7 @@ func (h *handler) index(w http.ResponseWriter, r *http.Request) {
 	for _, res := range results {
 		rows = append(rows, summarize(res))
 	}
-	writePage(w, indexHTML, rows)
+	writePage(w, indexHTML, indexView{Suite: opts.Suite, Limit: opts.Limit, Runs: rows})
 }
 
 func (h *handler) runPage(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +156,12 @@ func (h *handler) tracePage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) api(w http.ResponseWriter, r *http.Request) {
-	results, err := h.recent(r.Context())
+	opts, err := h.options(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	results, err := h.recent(r.Context(), opts)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -163,6 +191,13 @@ func writeJSON(w http.ResponseWriter, v any) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(append(body, '\n'))
+}
+
+// indexView backs the runs index: the current filter and one row per run.
+type indexView struct {
+	Suite string
+	Limit int
+	Runs  []runSummary
 }
 
 // runSummary is one index row.
@@ -231,12 +266,17 @@ var indexHTML = template.Must(template.New("index").Parse(`<!doctype html>
 <body>
 <main>
 <h1>Gauntlet runs</h1>
-{{if .}}<table>
+<form method="get" action="/">
+<input type="text" name="suite" value="{{.Suite}}" placeholder="suite" size="12">
+<input type="number" name="limit" value="{{.Limit}}" min="1" style="width: 5rem">
+<button type="submit">Filter</button>
+</form>
+{{if .Runs}}<table>
 <thead><tr><th>Run</th><th>Suite</th><th>Status</th><th>Started</th><th>Passed</th><th>Ran</th><th>Trace</th></tr></thead>
 <tbody>
-{{range .}}<tr><td><a href="/run/{{.ID}}">{{.ID}}</a></td><td>{{.Suite}}</td><td>{{.Status}}</td><td>{{.Started}}</td><td class="num">{{.Passed}}</td><td class="num">{{.Ran}}</td><td><a href="/run/{{.ID}}/trace">trace</a></td></tr>
+{{range .Runs}}<tr><td><a href="/run/{{.ID}}">{{.ID}}</a></td><td>{{.Suite}}</td><td>{{.Status}}</td><td>{{.Started}}</td><td class="num">{{.Passed}}</td><td class="num">{{.Ran}}</td><td><a href="/run/{{.ID}}/trace">trace</a></td></tr>
 {{end}}</tbody>
-</table>{{else}}<p class="muted">No runs recorded yet.</p>{{end}}
+</table>{{else if .Suite}}<p class="muted">No runs match.</p>{{else}}<p class="muted">No runs recorded yet.</p>{{end}}
 </main>
 </body>
 </html>

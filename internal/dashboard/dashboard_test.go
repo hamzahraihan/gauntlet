@@ -97,6 +97,43 @@ func TestIndexFiltersBySuite(t *testing.T) {
 	}
 }
 
+func TestIndexQueryOverridesFilters(t *testing.T) {
+	h := New(newFake(), Options{})
+	body := get(t, h, "/?suite=public&limit=5").Body.String()
+	if strings.Contains(body, "20261202T000000-bbbbbb") {
+		t.Error("suite query should drop runs from other suites")
+	}
+	if !strings.Contains(body, "20261203T000000-cccccc") {
+		t.Error("suite query should keep runs from the named suite")
+	}
+
+	body = get(t, h, "/?limit=1").Body.String()
+	if strings.Contains(body, "20261202T000000-bbbbbb") {
+		t.Error("limit query should cut older runs")
+	}
+
+	for _, path := range []string{"/?limit=0", "/?limit=x"} {
+		if rec := get(t, h, path); rec.Code != http.StatusBadRequest {
+			t.Errorf("GET %s = %d, want 400", path, rec.Code)
+		}
+	}
+}
+
+func TestAPIQueryOverridesFilters(t *testing.T) {
+	h := New(newFake(), Options{})
+	rec := get(t, h, "/api/runs?suite=fixtures")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/runs?suite=fixtures = %d, want 200", rec.Code)
+	}
+	var results []model.RunResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &results); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(results) != 2 {
+		t.Errorf("got %d runs, want 2", len(results))
+	}
+}
+
 func TestRunPageAndNotFound(t *testing.T) {
 	h := New(newFake(), Options{})
 	rec := get(t, h, "/run/20261202T000000-bbbbbb")
