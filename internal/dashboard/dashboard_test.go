@@ -154,6 +154,25 @@ func TestAPIListRunsAsJSON(t *testing.T) {
 	}
 }
 
+func TestAPIOneRunAsJSON(t *testing.T) {
+	h := New(newFake(), Options{})
+	rec := get(t, h, "/api/runs/20261202T000000-bbbbbb")
+	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", ct)
+	}
+	var res model.RunResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("api response is not JSON: %v", err)
+	}
+	if res.Manifest.ID != "20261202T000000-bbbbbb" {
+		t.Errorf("api run id = %q, want the requested run", res.Manifest.ID)
+	}
+
+	if rec := get(t, h, "/api/runs/missing"); rec.Code != http.StatusNotFound {
+		t.Errorf("GET missing run as JSON = %d, want 404", rec.Code)
+	}
+}
+
 func TestMethodNotAllowed(t *testing.T) {
 	h := New(newFake(), Options{})
 	rec := httptest.NewRecorder()

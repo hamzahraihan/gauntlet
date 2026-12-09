@@ -47,6 +47,7 @@ func New(runs Runs, opts Options) http.Handler {
 	mux.HandleFunc("GET /run/{id}", h.runPage)
 	mux.HandleFunc("GET /run/{id}/trace", h.tracePage)
 	mux.HandleFunc("GET /api/runs", h.api)
+	mux.HandleFunc("GET /api/runs/{id}", h.apiRun)
 	return mux
 }
 
@@ -137,7 +138,25 @@ func (h *handler) api(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	body, err := json.MarshalIndent(results, "", "  ")
+	writeJSON(w, results)
+}
+
+func (h *handler) apiRun(w http.ResponseWriter, r *http.Request) {
+	res, err := h.runs.Load(r.Context(), r.PathValue("id"))
+	if errors.Is(err, store.ErrRunNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	res.Cells = run.Aggregate(res.Trials)
+	writeJSON(w, res)
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	body, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
