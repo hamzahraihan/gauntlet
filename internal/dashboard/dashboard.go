@@ -1,8 +1,8 @@
 // Package dashboard serves recorded runs as read-only pages and JSON over
 // HTTP: an index of runs, a run's report, its span tree, a task by profile
-// matrix, a baseline regression view and the raw results. The report and
-// trace renderers are reused, so the web view and the terminal output never
-// drift apart.
+// matrix, a baseline regression view, per-cell trends and the raw results.
+// The report and trace renderers are reused, so the web view and the
+// terminal output never drift apart.
 package dashboard
 
 import (
@@ -55,6 +55,7 @@ func New(runs Runs, opts Options) http.Handler {
 	mux.HandleFunc("GET /compare", h.comparePage)
 	mux.HandleFunc("GET /matrix", h.matrixPage)
 	mux.HandleFunc("GET /baseline", h.baselinePage)
+	mux.HandleFunc("GET /trends", h.trendsPage)
 	mux.HandleFunc("GET /api/runs", h.api)
 	mux.HandleFunc("GET /api/runs/{id}", h.apiRun)
 	return mux
@@ -328,6 +329,64 @@ func (h *handler) baselinePage(w http.ResponseWriter, r *http.Request) {
 	view.Warnings = rep.Warnings
 	view.Rows = baselineRows(rep.Cells)
 	writePage(w, baselineHTML, view)
+}
+
+// trendsPage shows how each cell's pass rate has moved across the newest
+// runs in a suite, oldest first. The suite comes from ?suite=, then the
+// server default, then the newest run overall; ?limit= caps the window.
+func (h *handler) trendsPage(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	view := trendsView{Note: "No runs recorded yet."}
+
+	suite := h.opts.Suite
+	if q := r.URL.Query(); q.Has("suite") {
+		suite = q.Get("suite")
+	}
+	// Resolve the suite from the newest matching run when none is configured,
+	// so a bare /trends follows the latest activity like /baseline does.
+	if suite == "" {
+		newest, err := h.recent(ctx, Options{Limit: 1})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if len(newest) == 0 {
+			writePage(w, trendsHTML, view)
+			return
+		}
+		suite = newest[0].Manifest.Suite
+	}
+	view.Suite = suite
+
+	opts, err := h.options(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	opts.Suite = suite
+	results, err := h.recent(ctx, opts)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if len(results) == 0 {
+		view.Note = "No runs match."
+		writePage(w, trendsHTML, view)
+		return
+	}
+
+	// Oldest first: trends read left to right in time.
+	chrono := make([]model.RunResult, 0, len(results))
+	for i := len(results) - 1; i >= 0; i-- {
+		chrono = append(chrono, results[i])
+	}
+	view.Note = ""
+	view.Limit = opts.Limit
+	for _, res := range chrono {
+		view.Runs = append(view.Runs, summarize(res))
+	}
+	view.Rows = buildTrends(chrono)
+	writePage(w, trendsHTML, view)
 }
 
 func (h *handler) api(w http.ResponseWriter, r *http.Request) {
@@ -621,6 +680,64 @@ func verdictClass(v compare.Verdict) string {
 	}
 }
 
+type trendsView struct {
+	Suite string
+	Limit int
+	Runs  []runSummary // oldest first, matching the trend points
+	Rows  []trendRow
+	Note  string
+}
+
+// trendRow is one cell's pass-rate history across the runs in the window.
+type trendRow struct {
+	Task    string
+	Profile string
+	Points  string // oldest first, "67% → 100% → 50%"; "-" when the cell was absent
+	Latest  string // cellRate of the most recent run that has the cell
+	Class   string // shading for Latest, like a matrix cell
+}
+
+// buildTrends lays cell pass rates over runs (already oldest first). A run
+// missing a cell contributes "-", so absent runs stay visible on the axis.
+func buildTrends(runs []model.RunResult) []trendRow {
+	type key struct{ task, profile string }
+	points := make(map[key][]string)
+	latest := make(map[key]model.CellScore)
+	for i, res := range runs {
+		for _, c := range res.Cells {
+			k := key{c.TaskID, c.Profile}
+			latest[k] = c
+			pts := points[k]
+			if pts == nil {
+				pts = make([]string, len(runs))
+				for j := range pts {
+					pts[j] = "-"
+				}
+				points[k] = pts
+			}
+			pts[i] = fmt.Sprintf("%d%%", pct(c))
+		}
+	}
+	rows := make([]trendRow, 0, len(points))
+	for k, pts := range points {
+		c := latest[k]
+		rows = append(rows, trendRow{
+			Task:    k.task,
+			Profile: k.profile,
+			Points:  strings.Join(pts, " → "),
+			Latest:  cellRate(c),
+			Class:   cellClass(c),
+		})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Task != rows[j].Task {
+			return rows[i].Task < rows[j].Task
+		}
+		return rows[i].Profile < rows[j].Profile
+	})
+	return rows
+}
+
 // writePage renders tmpl into a buffer first, so template errors still end as
 // a clean 500 instead of half a page with a 200.
 func writePage(w http.ResponseWriter, tmpl *template.Template, data any) {
@@ -657,7 +774,7 @@ var indexHTML = template.Must(template.New("index").Parse(`<!doctype html>
 <body>
 <main>
 <h1>Gauntlet runs</h1>
-<p><a href="/baseline">baseline</a> · <a href="/compare">compare</a> · <a href="/matrix">matrix</a></p>
+<p><a href="/baseline">baseline</a> · <a href="/compare">compare</a> · <a href="/matrix">matrix</a> · <a href="/trends">trends</a></p>
 <form method="get" action="/">
 <input type="text" name="suite" value="{{.Suite}}" placeholder="suite" size="12">
 <input type="number" name="limit" value="{{.Limit}}" min="1" style="width: 5rem">
@@ -796,6 +913,45 @@ td.cell-none { color: #767676; }
 {{range .Rows}}<tr><td>{{.Task}}</td><td>{{.Profile}}</td><td>{{.Base}}</td><td>{{.Cur}}</td><td{{if .Class}} class="{{.Class}}"{{end}}>{{.Verdict}}</td></tr>
 {{end}}</tbody>
 </table>{{else}}<p class="muted">No cells to compare.</p>{{end}}
+{{end}}
+<p><a href="/">back to runs</a></p>
+</main>
+</body>
+</html>
+`))
+
+var trendsHTML = template.Must(template.New("trends").Parse(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gauntlet trends{{if .Suite}}: {{.Suite}}{{end}}</title>
+<style>
+` + pageStyle + `
+td.cell-good { background: #2e7d3222; }
+td.cell-mid { background: #b5890022; }
+td.cell-bad { background: #b3261e22; }
+td.cell-none { color: #767676; }
+</style>
+</head>
+<body>
+<main>
+<h1>Trends{{if .Suite}}: {{.Suite}}{{end}}</h1>
+<form method="get" action="/trends">
+<input type="text" name="suite" value="{{.Suite}}" placeholder="suite" size="16">
+<input type="number" name="limit" value="{{.Limit}}" min="1" style="width: 5rem">
+<button type="submit">Show</button>
+</form>
+{{if .Note}}<p class="muted">{{.Note}}</p>{{else}}
+<p class="muted">oldest → newest:
+{{range .Runs}}<a href="/run/{{.ID}}">{{.ID}}</a> ({{.Started}}) · {{end}}
+</p>
+{{if .Rows}}<table>
+<thead><tr><th>Task</th><th>Profile</th><th>Pass rate history</th><th>Latest</th></tr></thead>
+<tbody>
+{{range .Rows}}<tr><td>{{.Task}}</td><td>{{.Profile}}</td><td>{{.Points}}</td><td{{if .Class}} class="{{.Class}}"{{end}}>{{.Latest}}</td></tr>
+{{end}}</tbody>
+</table>{{else}}<p class="muted">No cells in these runs.</p>{{end}}
 {{end}}
 <p><a href="/">back to runs</a></p>
 </main>

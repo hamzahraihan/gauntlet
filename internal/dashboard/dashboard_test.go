@@ -401,3 +401,74 @@ func TestBaselinePageWithoutBaselineOrRuns(t *testing.T) {
 		t.Error("baseline with no runs should say so")
 	}
 }
+
+func newTrendFake() *fakeRuns {
+	f := &fakeRuns{results: map[string]model.RunResult{}, spans: map[string][]model.Span{}}
+	pass := func(task, profile string) model.Trial {
+		return model.Trial{TaskID: task, Profile: profile, Outcome: model.Passed}
+	}
+	fail := func(task, profile string) model.Trial {
+		return model.Trial{TaskID: task, Profile: profile, Outcome: model.Failed}
+	}
+	goDeep := "deepseek-100m"
+	for _, r := range []struct {
+		id     string
+		trials []model.Trial
+	}{
+		{"20261201T000000-aaaaaa", []model.Trial{pass("go-empty-input", goDeep), pass("go-empty-input", goDeep), fail("go-empty-input", goDeep)}},
+		{"20261202T000000-bbbbbb", []model.Trial{pass("go-empty-input", goDeep), pass("go-empty-input", goDeep), pass("go-empty-input", goDeep)}},
+		{"20261203T000000-cccccc", []model.Trial{pass("go-empty-input", goDeep), fail("go-empty-input", goDeep), fail("ts-deep-merge", "iceman")}},
+	} {
+		f.ids = append(f.ids, r.id)
+		f.results[r.id] = model.RunResult{
+			Manifest: model.RunManifest{ID: r.id, Suite: "fixtures", Status: model.RunCompleted},
+			Trials:   r.trials,
+		}
+	}
+	return f
+}
+
+func TestTrendsPageShowsCellHistory(t *testing.T) {
+	h := New(newTrendFake(), Options{})
+	rec := get(t, h, "/trends?suite=fixtures")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("trends status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, s := range []string{
+		"Gauntlet trends: fixtures",
+		"go-empty-input", "deepseek-100m",
+		"67% → 100% → 50%", // oldest first
+		"1/2 (50%)",        // latest for go-empty-input/deepseek-100m
+		"- → - → 0%",       // ts-deep-merge/iceman appears only in the newest run
+		"0/1 (0%)",
+	} {
+		if !strings.Contains(body, s) {
+			t.Errorf("trends page missing %q\n---\n%s", s, body)
+		}
+	}
+	// Oldest run must be listed before the newest in the axis line.
+	if strings.Index(body, "20261201T000000-aaaaaa") > strings.Index(body, "20261203T000000-cccccc") {
+		t.Error("trends axis should be oldest first")
+	}
+
+	// No suite: follow the newest run's suite.
+	if body := get(t, h, "/trends").Body.String(); !strings.Contains(body, "67% → 100% → 50%") {
+		t.Error("bare /trends should default to the newest run's suite")
+	}
+	// A bad limit is a client error, like on the index.
+	if rec := get(t, h, "/trends?limit=0"); rec.Code != http.StatusBadRequest {
+		t.Errorf("trends?limit=0 status = %d, want 400", rec.Code)
+	}
+}
+
+func TestTrendsPageWithoutRuns(t *testing.T) {
+	h := New(newTrendFake(), Options{})
+	if body := get(t, h, "/trends?suite=nope").Body.String(); !strings.Contains(body, "No runs match.") {
+		t.Error("trends for an unknown suite should say no runs match")
+	}
+	empty := New(&fakeRuns{}, Options{})
+	if body := get(t, empty, "/trends").Body.String(); !strings.Contains(body, "No runs recorded yet.") {
+		t.Error("trends with no runs should say so")
+	}
+}
