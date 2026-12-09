@@ -1,7 +1,7 @@
 // Package dashboard serves recorded runs as read-only pages and JSON over
-// HTTP: an index of runs, a run's report, its span tree and the raw results.
-// The report and trace renderers are reused, so the web view and the terminal
-// output never drift apart.
+// HTTP: an index of runs, a run's report, its span tree, a task by profile
+// matrix and the raw results. The report and trace renderers are reused, so
+// the web view and the terminal output never drift apart.
 package dashboard
 
 import (
@@ -50,6 +50,7 @@ func New(runs Runs, opts Options) http.Handler {
 	mux.HandleFunc("GET /run/{id}", h.runPage)
 	mux.HandleFunc("GET /run/{id}/trace", h.tracePage)
 	mux.HandleFunc("GET /compare", h.comparePage)
+	mux.HandleFunc("GET /matrix", h.matrixPage)
 	mux.HandleFunc("GET /api/runs", h.api)
 	mux.HandleFunc("GET /api/runs/{id}", h.apiRun)
 	return mux
@@ -201,6 +202,49 @@ func (h *handler) comparePage(w http.ResponseWriter, r *http.Request) {
 		view.Note = "No earlier run to compare against."
 	}
 	writePage(w, compareHTML, view)
+}
+
+// matrixPage pivots one run's cells into task rows by profile columns, so a
+// run reads as a grid at a glance. ?run selects the run (default: the newest,
+// honouring the suite filter); a missing cell means that profile did not run
+// that task in the run.
+func (h *handler) matrixPage(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	view := matrixView{Note: "No runs recorded yet."}
+
+	var res model.RunResult
+	found := false
+	if id := r.URL.Query().Get("run"); id != "" {
+		loaded, err := h.loadAggregated(ctx, id)
+		if err != nil {
+			writeRunError(w, r, err)
+			return
+		}
+		res, found = loaded, true
+	} else {
+		opts, err := h.options(r)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		results, err := h.recent(ctx, Options{Limit: 1, Suite: opts.Suite})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if len(results) > 0 {
+			res, found = results[0], true
+		} else if opts.Suite != "" {
+			view.Note = "No runs match."
+		}
+	}
+
+	if found {
+		view.Note = ""
+		view.Run = summarize(res)
+		view.Profiles, view.Rows = buildMatrix(res.Cells)
+	}
+	writePage(w, matrixHTML, view)
 }
 
 func (h *handler) api(w http.ResponseWriter, r *http.Request) {
@@ -370,6 +414,78 @@ func pct(c model.CellScore) int {
 	return (100*c.Passed + c.Ran/2) / c.Ran
 }
 
+// matrixView backs the task by profile matrix page.
+type matrixView struct {
+	Run      runSummary
+	Profiles []string
+	Rows     []matrixRow
+	Note     string
+}
+
+// matrixRow is one task across every profile in the run.
+type matrixRow struct {
+	Task  string
+	Cells []matrixCell
+}
+
+// matrixCell is one task-profile intersection; Class shades it by pass rate.
+type matrixCell struct {
+	Text  string
+	Class string
+}
+
+// buildMatrix pivots cells into sorted profile columns and task rows.
+func buildMatrix(cells []model.CellScore) ([]string, []matrixRow) {
+	byKey := make(map[[2]string]model.CellScore, len(cells))
+	profileSet := map[string]struct{}{}
+	taskSet := map[string]struct{}{}
+	for _, c := range cells {
+		byKey[[2]string{c.TaskID, c.Profile}] = c
+		profileSet[c.Profile] = struct{}{}
+		taskSet[c.TaskID] = struct{}{}
+	}
+	profiles := make([]string, 0, len(profileSet))
+	for p := range profileSet {
+		profiles = append(profiles, p)
+	}
+	sort.Strings(profiles)
+	tasks := make([]string, 0, len(taskSet))
+	for t := range taskSet {
+		tasks = append(tasks, t)
+	}
+	sort.Strings(tasks)
+
+	rows := make([]matrixRow, 0, len(tasks))
+	for _, task := range tasks {
+		row := matrixRow{Task: task, Cells: make([]matrixCell, 0, len(profiles))}
+		for _, profile := range profiles {
+			cell, ok := byKey[[2]string{task, profile}]
+			if !ok {
+				row.Cells = append(row.Cells, matrixCell{Text: "-", Class: "cell-none"})
+				continue
+			}
+			row.Cells = append(row.Cells, matrixCell{Text: cellRate(cell), Class: cellClass(cell)})
+		}
+		rows = append(rows, row)
+	}
+	return profiles, rows
+}
+
+// cellClass shades a matrix cell: full green at 100%, amber from half, red
+// below that; a cell that never ran stays unshaded.
+func cellClass(c model.CellScore) string {
+	switch {
+	case c.Ran == 0:
+		return ""
+	case pct(c) == 100:
+		return "cell-good"
+	case pct(c) >= 50:
+		return "cell-mid"
+	default:
+		return "cell-bad"
+	}
+}
+
 // writePage renders tmpl into a buffer first, so template errors still end as
 // a clean 500 instead of half a page with a 200.
 func writePage(w http.ResponseWriter, tmpl *template.Template, data any) {
@@ -414,7 +530,7 @@ var indexHTML = template.Must(template.New("index").Parse(`<!doctype html>
 {{if .Runs}}<table>
 <thead><tr><th>Run</th><th>Suite</th><th>Status</th><th>Started</th><th>Passed</th><th>Ran</th><th>Links</th></tr></thead>
 <tbody>
-{{range .Runs}}<tr><td><a href="/run/{{.ID}}">{{.ID}}</a></td><td>{{.Suite}}</td><td>{{.Status}}</td><td>{{.Started}}</td><td class="num">{{.Passed}}</td><td class="num">{{.Ran}}</td><td><a href="/run/{{.ID}}/trace">trace</a> · <a href="/compare?a={{.ID}}">compare</a></td></tr>
+{{range .Runs}}<tr><td><a href="/run/{{.ID}}">{{.ID}}</a></td><td>{{.Suite}}</td><td>{{.Status}}</td><td>{{.Started}}</td><td class="num">{{.Passed}}</td><td class="num">{{.Ran}}</td><td><a href="/run/{{.ID}}/trace">trace</a> · <a href="/compare?a={{.ID}}">compare</a> · <a href="/matrix?run={{.ID}}">matrix</a></td></tr>
 {{end}}</tbody>
 </table>{{else if .Suite}}<p class="muted">No runs match.</p>{{else}}<p class="muted">No runs recorded yet.</p>{{end}}
 </main>
@@ -468,6 +584,42 @@ var compareHTML = template.Must(template.New("compare").Parse(`<!doctype html>
 {{range .Rows}}<tr><td>{{.Task}}</td><td>{{.Profile}}</td><td>{{.Base}}</td><td>{{.Cur}}</td><td>{{.Delta}}</td></tr>
 {{end}}</tbody>
 </table>{{else}}<p class="muted">Neither run has cells.</p>{{end}}
+{{end}}
+<p><a href="/">back to runs</a></p>
+</main>
+</body>
+</html>
+`))
+
+var matrixHTML = template.Must(template.New("matrix").Parse(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gauntlet matrix{{if .Run.ID}}: {{.Run.ID}}{{end}}</title>
+<style>
+` + pageStyle + `
+td.cell-good { background: #2e7d3222; }
+td.cell-mid { background: #b5890022; }
+td.cell-bad { background: #b3261e22; }
+td.cell-none { color: #767676; }
+</style>
+</head>
+<body>
+<main>
+<h1>Task × profile matrix</h1>
+<form method="get" action="/matrix">
+<input type="text" name="run" value="{{.Run.ID}}" placeholder="run id (default: newest)" size="26">
+<button type="submit">Show</button>
+</form>
+{{if .Note}}<p class="muted">{{.Note}}</p>{{else}}
+<p>run <a href="/run/{{.Run.ID}}">{{.Run.ID}}</a> ({{.Run.Suite}}, {{.Run.Status}}, started {{.Run.Started}})</p>
+{{if .Rows}}<table>
+<thead><tr><th>Task</th>{{range .Profiles}}<th>{{.}}</th>{{end}}</tr></thead>
+<tbody>
+{{range .Rows}}<tr><td>{{.Task}}</td>{{range .Cells}}<td{{if .Class}} class="{{.Class}}"{{end}}>{{.Text}}</td>{{end}}</tr>
+{{end}}</tbody>
+</table>{{else}}<p class="muted">This run has no cells.</p>{{end}}
 {{end}}
 <p><a href="/">back to runs</a></p>
 </main>

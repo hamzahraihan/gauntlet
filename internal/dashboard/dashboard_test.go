@@ -56,7 +56,13 @@ func newFake() *fakeRuns {
 		res.Trials = trials
 		f.results[id] = res
 	}
-	setTrials("20261202T000000-bbbbbb", model.Trial{TaskID: "go-empty-input", Profile: "deepseek-100m", Outcome: model.Passed})
+	setTrials("20261202T000000-bbbbbb",
+		model.Trial{TaskID: "go-empty-input", Profile: "deepseek-100m", Outcome: model.Passed},
+		model.Trial{TaskID: "go-empty-input", Profile: "iceman", Outcome: model.Failed},
+		model.Trial{TaskID: "ts-deep-merge", Profile: "deepseek-100m", Outcome: model.Passed},
+		model.Trial{TaskID: "ts-deep-merge", Profile: "deepseek-100m", Outcome: model.Failed},
+		// No ts-deep-merge/iceman trial: the matrix should show a dash there.
+	)
 	setTrials("20261203T000000-cccccc", model.Trial{TaskID: "go-empty-input", Profile: "deepseek-100m", Outcome: model.Failed})
 	return f
 }
@@ -255,5 +261,59 @@ func TestComparePageDefaultsToNewestTwo(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("default compare page missing %q", want)
 		}
+	}
+}
+
+func TestMatrixPage(t *testing.T) {
+	h := New(newFake(), Options{})
+	rec := get(t, h, "/matrix?run=20261202T000000-bbbbbb")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET matrix = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"Task × profile matrix", "20261202T000000-bbbbbb", "fixtures",
+		"go-empty-input", "ts-deep-merge",
+		"deepseek-100m", "iceman",
+		"1/1 (100%)", "0/1 (0%)", "1/2 (50%)",
+		"cell-good", "cell-bad", "cell-mid", "cell-none",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("matrix page missing %q", want)
+		}
+	}
+	// Profiles form sorted columns: deepseek-100m before iceman.
+	if strings.Index(body, "deepseek-100m") > strings.Index(body, "iceman") {
+		t.Error("matrix profiles should be sorted")
+	}
+	// Tasks form sorted rows: go-empty-input before ts-deep-merge.
+	if strings.Index(body, "go-empty-input") > strings.Index(body, "ts-deep-merge") {
+		t.Error("matrix tasks should be sorted")
+	}
+
+	if rec := get(t, h, "/matrix?run=missing"); rec.Code != http.StatusNotFound {
+		t.Errorf("GET matrix with a missing run = %d, want 404", rec.Code)
+	}
+}
+
+func TestMatrixPageDefaultsToNewestRun(t *testing.T) {
+	h := New(newFake(), Options{})
+	body := get(t, h, "/matrix").Body.String()
+	if !strings.Contains(body, "20261203T000000-cccccc") {
+		t.Errorf("default matrix should show the newest run, got:\n%s", body)
+	}
+	if !strings.Contains(body, "0/1 (0%)") {
+		t.Error("default matrix should show the newest run's cell")
+	}
+
+	// The suite filter picks the newest matching run.
+	body = get(t, h, "/matrix?suite=fixtures").Body.String()
+	if !strings.Contains(body, "20261202T000000-bbbbbb") {
+		t.Error("suite-filtered matrix should show the newest fixtures run")
+	}
+
+	empty := New(&fakeRuns{}, Options{})
+	if rec := get(t, empty, "/matrix"); !strings.Contains(rec.Body.String(), "No runs recorded yet.") {
+		t.Error("matrix with no runs should say so")
 	}
 }
