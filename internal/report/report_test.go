@@ -1,6 +1,7 @@
 package report
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -328,6 +329,41 @@ func TestMarkdownNotRunCounted(t *testing.T) {
 	}
 	if !strings.Contains(md, "insufficient trials") {
 		t.Errorf("insufficient cell should say insufficient trials\n---\n%s", md)
+	}
+}
+
+// JSON is the machine-readable report: it round-trips every scored field and
+// never leaks the local trace ID, which the store replaces with the run ID.
+func TestJSONRoundTripsTheResult(t *testing.T) {
+	res := sampleResult()
+	res.TraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+
+	out, err := JSON(res)
+	if err != nil {
+		t.Fatalf("JSON: %v", err)
+	}
+	if !strings.HasSuffix(out, "\n") {
+		t.Error("JSON output should end with a newline")
+	}
+	if strings.Contains(out, res.TraceID) {
+		t.Errorf("JSON leaked the local trace ID\n---\n%s", out)
+	}
+
+	var got model.RunResult
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("JSON output is not valid JSON: %v\n---\n%s", err, out)
+	}
+	if got.Manifest.ID != res.Manifest.ID || got.Manifest.Suite != res.Manifest.Suite {
+		t.Errorf("manifest did not round-trip: %+v", got.Manifest)
+	}
+	if len(got.Cells) != len(res.Cells) || got.Cells[0].TaskID != res.Cells[0].TaskID {
+		t.Fatalf("cells did not round-trip: %+v", got.Cells)
+	}
+	if got.Cells[0].PassRate != res.Cells[0].PassRate || got.Cells[0].MeanCostUSD == nil || *got.Cells[0].MeanCostUSD != *res.Cells[0].MeanCostUSD {
+		t.Errorf("scored fields did not round-trip: %+v", got.Cells[0])
+	}
+	if len(got.Trials) != len(res.Trials) {
+		t.Errorf("trials did not round-trip: got %d, want %d", len(got.Trials), len(res.Trials))
 	}
 }
 

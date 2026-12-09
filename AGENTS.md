@@ -99,7 +99,7 @@ Rules:
 gauntlet init                              # scaffold suites/, gauntlet.yaml, .gitignore
 gauntlet validate [--deep]                 # check task specs; --deep rejects give-away tasks
 gauntlet run <suite> --profiles a,b --trials 3 [--parallel 2] [--require-sandbox] [--offline] [--sandbox-net off|on|install|proxy] [--sandbox-memory 48GiB]
-gauntlet report [run-id]                   # table: pass rate (N, interval), cost, time, violations
+gauntlet report [run-id] [--json]          # table (or JSON): pass rate (N, interval), cost, time, violations
 gauntlet baseline set <run-id>             # one baseline per suite
 gauntlet compare <run-id> [--baseline <run-id>]  # 0 clean, 1 regression, 2 invalid/insufficient input
 gauntlet serve-mcp                         # MCP server over stdio: validate, run, report tools

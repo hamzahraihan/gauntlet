@@ -10,6 +10,7 @@
 package report
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -29,6 +30,18 @@ func Render(res model.RunResult) (string, error) {
 	b.WriteString("\n")
 	writeOutcomeSummary(&b, res)
 	return b.String(), nil
+}
+
+// JSON returns the machine-readable report: the aggregated run result as
+// indented JSON, for dashboards, the MCP server and the future results page.
+// The same fields that back the terminal table are exposed, minus the local
+// trace ID, which is not persisted.
+func JSON(res model.RunResult) (string, error) {
+	b, err := json.MarshalIndent(res, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return string(b) + "\n", nil
 }
 
 // Markdown returns the Markdown report: the same header facts, the cell table,

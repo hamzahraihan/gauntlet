@@ -333,6 +333,7 @@ func cmdServeMCP(args []string, stdout, stderr io.Writer) int {
 func cmdReport(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	jsonOut := fs.Bool("json", false, "print the run result as JSON instead of a table")
 	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -340,7 +341,7 @@ func cmdReport(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() > 1 {
-		fmt.Fprintln(stderr, "usage: gauntlet report [run-id]")
+		fmt.Fprintln(stderr, "usage: gauntlet report [run-id] [--json]")
 		return 2
 	}
 	st, err := store.Open(dbPath)
@@ -365,12 +366,17 @@ func cmdReport(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	res.Cells = run.Aggregate(res.Trials)
-	table, err := report.Render(res)
+	text := ""
+	if *jsonOut {
+		text, err = report.JSON(res)
+	} else {
+		text, err = report.Render(res)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "report: %v\n", err)
 		return 1
 	}
-	fmt.Fprint(stdout, table)
+	fmt.Fprint(stdout, text)
 	return 0
 }
 
@@ -678,7 +684,7 @@ usage:
   gauntlet init [--config PATH]
   gauntlet validate [suite] [--config PATH] [--deep] [--offline]
   gauntlet run <suite> [flags]
-  gauntlet report [run-id]
+  gauntlet report [run-id] [--json]
   gauntlet trace [run-id]
   gauntlet baseline set <run-id>
   gauntlet compare <run-id> [--baseline <run-id>]
