@@ -28,6 +28,7 @@ go build -o gauntlet ./cmd/gauntlet
 ./gauntlet run public   --trials 3 --parallel 2
 ./gauntlet report                  # latest run
 ./gauntlet trace                   # span tree of the latest run
+./gauntlet results > results.html   # every recorded run as one page
 ```
 
 A task is one YAML file in `suites/<suite>/`:

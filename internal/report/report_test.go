@@ -457,3 +457,33 @@ func TestHTMLDeterministicAndEmpty(t *testing.T) {
 		t.Error("HTML is not deterministic")
 	}
 }
+
+// HTMLRuns is the results page: one index entry and one anchored section per
+// run, in the order given.
+func TestHTMLRunsStitchesSections(t *testing.T) {
+	first := sampleResult()
+	second := sampleResult()
+	second.Manifest.ID = "run-20261205-2"
+	second.Manifest.Suite = "public"
+
+	out, err := HTMLRuns([]model.RunResult{first, second})
+	if err != nil {
+		t.Fatalf("HTMLRuns: %v", err)
+	}
+	for _, s := range []string{"Gauntlet results", "2 run(s)", `href="#run-20261204-1"`, `href="#run-20261205-2"`, `id="run-20261204-1"`, `id="run-20261205-2"`, "public", "</html>"} {
+		if !strings.Contains(out, s) {
+			t.Errorf("HTMLRuns output missing %q\n---\n%s", s, out)
+		}
+	}
+	if n := strings.Count(out, "<section"); n != 2 {
+		t.Errorf("want 2 sections, got %d", n)
+	}
+
+	empty, err := HTMLRuns(nil)
+	if err != nil {
+		t.Fatalf("HTMLRuns: %v", err)
+	}
+	if !strings.Contains(empty, "0 run(s)") {
+		t.Errorf("empty results page should say 0 runs\n---\n%s", empty)
+	}
+}

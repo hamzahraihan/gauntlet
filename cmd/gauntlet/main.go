@@ -68,6 +68,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return cmdRun(args[1:], stdout, stderr)
 	case "report":
 		return cmdReport(args[1:], stdout, stderr)
+	case "results":
+		return cmdResults(args[1:], stdout, stderr)
 	case "trace":
 		return cmdTrace(args[1:], stdout, stderr)
 	case "baseline":
@@ -388,6 +390,61 @@ func cmdReport(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// cmdResults prints one HTML page stitched from several recorded runs.
+func cmdResults(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("results", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	suiteName := fs.String("suite", "", "only include runs from this suite")
+	limit := fs.Int("limit", 20, "maximum runs to include, newest first")
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "usage: gauntlet results [--suite NAME] [--limit N]")
+		return 2
+	}
+	if *limit < 1 {
+		fmt.Fprintln(stderr, "results: --limit must be at least 1")
+		return 2
+	}
+	st, err := store.Open(dbPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "store: %v\n", err)
+		return 1
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	ids, err := st.List(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "results: %v\n", err)
+		return 1
+	}
+	results := make([]model.RunResult, 0, *limit)
+	for i := len(ids) - 1; i >= 0 && len(results) < *limit; i-- {
+		res, err := st.Load(ctx, ids[i])
+		if err != nil {
+			fmt.Fprintf(stderr, "results: %v\n", err)
+			return 2
+		}
+		if *suiteName != "" && res.Manifest.Suite != *suiteName {
+			continue
+		}
+		res.Cells = run.Aggregate(res.Trials)
+		results = append(results, res)
+	}
+	text, err := report.HTMLRuns(results)
+	if err != nil {
+		fmt.Fprintf(stderr, "results: %v\n", err)
+		return 1
+	}
+	fmt.Fprint(stdout, text)
+	return 0
+}
+
 // cmdTrace prints a run's recorded spans as an indented tree.
 func cmdTrace(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trace", flag.ContinueOnError)
@@ -693,6 +750,7 @@ usage:
   gauntlet validate [suite] [--config PATH] [--deep] [--offline]
   gauntlet run <suite> [flags]
   gauntlet report [run-id] [--json|--html]
+  gauntlet results [--suite NAME] [--limit N]
   gauntlet trace [run-id]
   gauntlet baseline set <run-id>
   gauntlet compare <run-id> [--baseline <run-id>]
