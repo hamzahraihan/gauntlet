@@ -8,9 +8,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -47,6 +49,7 @@ func New(runs Runs, opts Options) http.Handler {
 	mux.HandleFunc("GET /{$}", h.index)
 	mux.HandleFunc("GET /run/{id}", h.runPage)
 	mux.HandleFunc("GET /run/{id}/trace", h.tracePage)
+	mux.HandleFunc("GET /compare", h.comparePage)
 	mux.HandleFunc("GET /api/runs", h.api)
 	mux.HandleFunc("GET /api/runs/{id}", h.apiRun)
 	return mux
@@ -114,16 +117,11 @@ func (h *handler) index(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) runPage(w http.ResponseWriter, r *http.Request) {
-	res, err := h.runs.Load(r.Context(), r.PathValue("id"))
-	if errors.Is(err, store.ErrRunNotFound) {
-		http.NotFound(w, r)
-		return
-	}
+	res, err := h.loadAggregated(r.Context(), r.PathValue("id"))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeRunError(w, r, err)
 		return
 	}
-	res.Cells = run.Aggregate(res.Trials)
 	page, err := report.HTML(res)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -155,6 +153,56 @@ func (h *handler) tracePage(w http.ResponseWriter, r *http.Request) {
 	writePage(w, traceHTML, view)
 }
 
+// comparePage puts two runs' cells side by side. a is the current run and b
+// the baseline; both default to the two newest runs.
+func (h *handler) comparePage(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	q := r.URL.Query()
+	aID, bID := q.Get("a"), q.Get("b")
+
+	ids, err := h.runs.List(ctx)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	newest := make([]string, 0, len(ids))
+	for i := len(ids) - 1; i >= 0; i-- {
+		newest = append(newest, ids[i])
+	}
+	if aID == "" && len(newest) > 0 {
+		aID = newest[0]
+	}
+	if bID == "" {
+		for i, id := range newest {
+			if id == aID && i+1 < len(newest) {
+				bID = newest[i+1]
+				break
+			}
+		}
+	}
+
+	view := compareView{Note: "No runs recorded yet."}
+	if aID != "" && bID != "" {
+		view.Note = ""
+		current, err := h.loadAggregated(ctx, aID)
+		if err != nil {
+			writeRunError(w, r, err)
+			return
+		}
+		baseline, err := h.loadAggregated(ctx, bID)
+		if err != nil {
+			writeRunError(w, r, err)
+			return
+		}
+		view.Current = summarize(current)
+		view.Baseline = summarize(baseline)
+		view.Rows = compareCells(baseline.Cells, current.Cells)
+	} else if aID != "" {
+		view.Note = "No earlier run to compare against."
+	}
+	writePage(w, compareHTML, view)
+}
+
 func (h *handler) api(w http.ResponseWriter, r *http.Request) {
 	opts, err := h.options(r)
 	if err != nil {
@@ -170,17 +218,31 @@ func (h *handler) api(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) apiRun(w http.ResponseWriter, r *http.Request) {
-	res, err := h.runs.Load(r.Context(), r.PathValue("id"))
+	res, err := h.loadAggregated(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeRunError(w, r, err)
+		return
+	}
+	writeJSON(w, res)
+}
+
+// loadAggregated loads one run and recomputes its cell aggregates.
+func (h *handler) loadAggregated(ctx context.Context, id string) (model.RunResult, error) {
+	res, err := h.runs.Load(ctx, id)
+	if err != nil {
+		return model.RunResult{}, err
+	}
+	res.Cells = run.Aggregate(res.Trials)
+	return res, nil
+}
+
+// writeRunError maps a load failure to 404 for unknown runs, 500 otherwise.
+func writeRunError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, store.ErrRunNotFound) {
 		http.NotFound(w, r)
 		return
 	}
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	res.Cells = run.Aggregate(res.Trials)
-	writeJSON(w, res)
+	http.Error(w, err.Error(), http.StatusInternalServerError)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -230,6 +292,84 @@ type traceView struct {
 	Tree string
 }
 
+// compareView backs the comparison page: two runs and their cells side by side.
+type compareView struct {
+	Baseline runSummary
+	Current  runSummary
+	Rows     []compareRow
+	Note     string
+}
+
+// compareRow is one task and profile as seen in both runs.
+type compareRow struct {
+	Task    string
+	Profile string
+	Base    string
+	Cur     string
+	Delta   string
+}
+
+// compareCells pairs cells by task and profile, sorted by task then profile.
+func compareCells(baseline, current []model.CellScore) []compareRow {
+	type key struct{ task, profile string }
+	index := func(cells []model.CellScore) map[key]model.CellScore {
+		m := make(map[key]model.CellScore, len(cells))
+		for _, c := range cells {
+			m[key{c.TaskID, c.Profile}] = c
+		}
+		return m
+	}
+	base, cur := index(baseline), index(current)
+	keys := make(map[key]struct{}, len(base)+len(cur))
+	for k := range base {
+		keys[k] = struct{}{}
+	}
+	for k := range cur {
+		keys[k] = struct{}{}
+	}
+	sorted := make([]key, 0, len(keys))
+	for k := range keys {
+		sorted = append(sorted, k)
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].task != sorted[j].task {
+			return sorted[i].task < sorted[j].task
+		}
+		return sorted[i].profile < sorted[j].profile
+	})
+
+	rows := make([]compareRow, 0, len(sorted))
+	for _, k := range sorted {
+		bc, bOK := base[k]
+		ac, aOK := cur[k]
+		row := compareRow{Task: k.task, Profile: k.profile, Base: "-", Cur: "-", Delta: "-"}
+		if bOK {
+			row.Base = cellRate(bc)
+		}
+		if aOK {
+			row.Cur = cellRate(ac)
+		}
+		if bOK && aOK {
+			row.Delta = fmt.Sprintf("%+dpp", pct(ac)-pct(bc))
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// cellRate renders a cell's pass count and rounded percentage.
+func cellRate(c model.CellScore) string {
+	return fmt.Sprintf("%d/%d (%d%%)", c.Passed, c.Ran, pct(c))
+}
+
+// pct is the rounded pass percentage; a cell that never ran scores 0.
+func pct(c model.CellScore) int {
+	if c.Ran == 0 {
+		return 0
+	}
+	return (100*c.Passed + c.Ran/2) / c.Ran
+}
+
 // writePage renders tmpl into a buffer first, so template errors still end as
 // a clean 500 instead of half a page with a 200.
 func writePage(w http.ResponseWriter, tmpl *template.Template, data any) {
@@ -272,9 +412,9 @@ var indexHTML = template.Must(template.New("index").Parse(`<!doctype html>
 <button type="submit">Filter</button>
 </form>
 {{if .Runs}}<table>
-<thead><tr><th>Run</th><th>Suite</th><th>Status</th><th>Started</th><th>Passed</th><th>Ran</th><th>Trace</th></tr></thead>
+<thead><tr><th>Run</th><th>Suite</th><th>Status</th><th>Started</th><th>Passed</th><th>Ran</th><th>Links</th></tr></thead>
 <tbody>
-{{range .Runs}}<tr><td><a href="/run/{{.ID}}">{{.ID}}</a></td><td>{{.Suite}}</td><td>{{.Status}}</td><td>{{.Started}}</td><td class="num">{{.Passed}}</td><td class="num">{{.Ran}}</td><td><a href="/run/{{.ID}}/trace">trace</a></td></tr>
+{{range .Runs}}<tr><td><a href="/run/{{.ID}}">{{.ID}}</a></td><td>{{.Suite}}</td><td>{{.Status}}</td><td>{{.Started}}</td><td class="num">{{.Passed}}</td><td class="num">{{.Ran}}</td><td><a href="/run/{{.ID}}/trace">trace</a> · <a href="/compare?a={{.ID}}">compare</a></td></tr>
 {{end}}</tbody>
 </table>{{else if .Suite}}<p class="muted">No runs match.</p>{{else}}<p class="muted">No runs recorded yet.</p>{{end}}
 </main>
@@ -297,6 +437,39 @@ var traceHTML = template.Must(template.New("trace").Parse(`<!doctype html>
 <h1>Gauntlet trace: {{.ID}}</h1>
 {{if .Tree}}<pre>{{.Tree}}</pre>{{else}}<p class="muted">No spans were recorded for this run.</p>{{end}}
 <p><a href="/run/{{.ID}}">back to the run report</a></p>
+</main>
+</body>
+</html>
+`))
+
+var compareHTML = template.Must(template.New("compare").Parse(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gauntlet compare</title>
+<style>
+` + pageStyle + `
+</style>
+</head>
+<body>
+<main>
+<h1>Compare runs</h1>
+<form method="get" action="/compare">
+<input type="text" name="a" value="{{.Current.ID}}" placeholder="current run" size="26">
+<input type="text" name="b" value="{{.Baseline.ID}}" placeholder="baseline run" size="26">
+<button type="submit">Compare</button>
+</form>
+{{if .Note}}<p class="muted">{{.Note}}</p>{{else}}
+<p>current <a href="/run/{{.Current.ID}}">{{.Current.ID}}</a> ({{.Current.Suite}}) against baseline <a href="/run/{{.Baseline.ID}}">{{.Baseline.ID}}</a> ({{.Baseline.Suite}})</p>
+{{if .Rows}}<table>
+<thead><tr><th>Task</th><th>Profile</th><th>Baseline</th><th>Current</th><th>Δ rate</th></tr></thead>
+<tbody>
+{{range .Rows}}<tr><td>{{.Task}}</td><td>{{.Profile}}</td><td>{{.Base}}</td><td>{{.Cur}}</td><td>{{.Delta}}</td></tr>
+{{end}}</tbody>
+</table>{{else}}<p class="muted">Neither run has cells.</p>{{end}}
+{{end}}
+<p><a href="/">back to runs</a></p>
 </main>
 </body>
 </html>

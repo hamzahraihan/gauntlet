@@ -51,6 +51,13 @@ func newFake() *fakeRuns {
 		{SpanID: "1", Name: "run", Start: start, End: start.Add(2 * time.Second)},
 		{SpanID: "2", ParentID: "1", Name: "trial", Start: start, End: start.Add(time.Second)},
 	}
+	setTrials := func(id string, trials ...model.Trial) {
+		res := f.results[id]
+		res.Trials = trials
+		f.results[id] = res
+	}
+	setTrials("20261202T000000-bbbbbb", model.Trial{TaskID: "go-empty-input", Profile: "deepseek-100m", Outcome: model.Passed})
+	setTrials("20261203T000000-cccccc", model.Trial{TaskID: "go-empty-input", Profile: "deepseek-100m", Outcome: model.Failed})
 	return f
 }
 
@@ -216,5 +223,37 @@ func TestMethodNotAllowed(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", nil))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("POST / = %d, want 405", rec.Code)
+	}
+}
+
+func TestComparePage(t *testing.T) {
+	h := New(newFake(), Options{})
+	rec := get(t, h, "/compare?a=20261203T000000-cccccc&b=20261202T000000-bbbbbb")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET compare = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"20261203T000000-cccccc", "20261202T000000-bbbbbb",
+		"go-empty-input", "deepseek-100m",
+		"1/1 (100%)", "0/1 (0%)", "-100pp",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("compare page missing %q", want)
+		}
+	}
+
+	if rec := get(t, h, "/compare?a=missing&b=20261202T000000-bbbbbb"); rec.Code != http.StatusNotFound {
+		t.Errorf("GET compare with a missing run = %d, want 404", rec.Code)
+	}
+}
+
+func TestComparePageDefaultsToNewestTwo(t *testing.T) {
+	h := New(newFake(), Options{})
+	body := get(t, h, "/compare").Body.String()
+	for _, want := range []string{"20261203T000000-cccccc", "20261202T000000-bbbbbb"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("default compare page missing %q", want)
+		}
 	}
 }
