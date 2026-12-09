@@ -29,6 +29,7 @@ go build -o gauntlet ./cmd/gauntlet
 ./gauntlet report                  # latest run
 ./gauntlet trace                   # span tree of the latest run
 ./gauntlet results > results.html   # every recorded run as one page
+./gauntlet dashboard               # browse runs at http://127.0.0.1:8080
 ```
 
 A task is one YAML file in `suites/<suite>/`:

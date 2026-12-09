@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/hamzahraihan/gauntlet/internal/compare"
 	"github.com/hamzahraihan/gauntlet/internal/config"
+	"github.com/hamzahraihan/gauntlet/internal/dashboard"
 	"github.com/hamzahraihan/gauntlet/internal/mcp"
 	"github.com/hamzahraihan/gauntlet/internal/model"
 	"github.com/hamzahraihan/gauntlet/internal/report"
@@ -70,6 +72,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return cmdReport(args[1:], stdout, stderr)
 	case "results":
 		return cmdResults(args[1:], stdout, stderr)
+	case "dashboard":
+		return cmdDashboard(args[1:], stdout, stderr)
 	case "trace":
 		return cmdTrace(args[1:], stdout, stderr)
 	case "baseline":
@@ -445,6 +449,47 @@ func cmdResults(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// cmdDashboard serves recorded runs as read-only web pages.
+func cmdDashboard(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("dashboard", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	addr := fs.String("addr", "127.0.0.1:8080", "listen address")
+	suiteName := fs.String("suite", "", "only serve runs from this suite")
+	limit := fs.Int("limit", 20, "maximum runs per page")
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "usage: gauntlet dashboard [--addr HOST:PORT] [--suite NAME] [--limit N]")
+		return 2
+	}
+	if *limit < 1 {
+		fmt.Fprintln(stderr, "dashboard: --limit must be at least 1")
+		return 2
+	}
+	st, err := store.Open(dbPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "store: %v\n", err)
+		return 1
+	}
+	defer st.Close()
+
+	fmt.Fprintf(stdout, "dashboard: serving on http://%s\n", *addr)
+	srv := &http.Server{
+		Addr:              *addr,
+		Handler:           dashboard.New(st, dashboard.Options{Limit: *limit, Suite: *suiteName}),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fmt.Fprintf(stderr, "dashboard: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
 // cmdTrace prints a run's recorded spans as an indented tree.
 func cmdTrace(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trace", flag.ContinueOnError)
@@ -751,6 +796,7 @@ usage:
   gauntlet run <suite> [flags]
   gauntlet report [run-id] [--json|--html]
   gauntlet results [--suite NAME] [--limit N]
+  gauntlet dashboard [--addr HOST:PORT] [--suite NAME] [--limit N]
   gauntlet trace [run-id]
   gauntlet baseline set <run-id>
   gauntlet compare <run-id> [--baseline <run-id>]
