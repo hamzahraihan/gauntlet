@@ -92,4 +92,7 @@ type RunResult struct {
 	Manifest RunManifest `json:"manifest"`
 	Trials   []Trial     `json:"trials"`
 	Cells    []CellScore `json:"cells"`
+	// TraceID identifies this run's spans in the local recorder. It is not
+	// persisted: the store keys spans by run ID instead.
+	TraceID string `json:"-"`
 }

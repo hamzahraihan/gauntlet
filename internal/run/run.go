@@ -72,6 +72,9 @@ func Execute(ctx context.Context, req Request) (model.RunResult, error) {
 	}
 	ctx, span := otel.Tracer("gauntlet/run").Start(ctx, "run")
 	defer span.End()
+	// The trace ID ties every span of this run together; the CLI takes them
+	// from the local recorder once Execute returns and stores them by run ID.
+	result.TraceID = span.SpanContext().TraceID().String()
 	span.SetAttributes(
 		attribute.String("gauntlet.suite", req.Suite.Name),
 		attribute.Int("gauntlet.trials", req.Trials),

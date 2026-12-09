@@ -57,6 +57,23 @@ CREATE TABLE IF NOT EXISTS baselines (
 	created_at TEXT NOT NULL,
 	cells_json TEXT NOT NULL DEFAULT '[]'
 )`
+
+	// Spans are the trace of one run, kept beside its scores so `gauntlet
+	// trace` can show what happened without an OTLP collector. start_ns and
+	// end_ns are Unix nanoseconds: orderable and lossless.
+	createSpans = `
+CREATE TABLE IF NOT EXISTS spans (
+	run_id          TEXT NOT NULL REFERENCES runs(id),
+	trace_id        TEXT NOT NULL,
+	span_id         TEXT NOT NULL,
+	parent_id       TEXT NOT NULL,
+	name            TEXT NOT NULL,
+	start_ns        INTEGER NOT NULL,
+	end_ns          INTEGER NOT NULL,
+	status          TEXT NOT NULL,
+	attributes_json TEXT NOT NULL,
+	PRIMARY KEY (run_id, span_id)
+)`
 )
 
 // sqliteStore is the only Store implementation. It deliberately keeps a single
@@ -95,7 +112,7 @@ func Open(path string) (Store, error) {
 			return nil, fmt.Errorf("store: %s: %w", pragma, err)
 		}
 	}
-	for _, stmt := range []string{createRuns, createTrials, createBaselines} {
+	for _, stmt := range []string{createRuns, createTrials, createBaselines, createSpans} {
 		if _, err := db.Exec(stmt); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("store: create schema: %w", err)
@@ -323,6 +340,88 @@ func (s *sqliteStore) Baseline(ctx context.Context, suite string) (Baseline, err
 		return Baseline{}, fmt.Errorf("store: decode baseline cells for %q: %w", suite, err)
 	}
 	return Baseline{RunID: runID, Cells: cells, At: at.UTC()}, nil
+}
+
+// SaveSpans records a run's spans. It is an upsert keyed by (run, span), so a
+// retried save after a crash replaces rows instead of duplicating them.
+func (s *sqliteStore) SaveSpans(ctx context.Context, runID string, spans []model.Span) error {
+	if runID == "" {
+		return errors.New("store: run id is empty")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: save spans for %q: %w", runID, err)
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO spans (run_id, trace_id, span_id, parent_id, name, start_ns, end_ns, status, attributes_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (run_id, span_id) DO UPDATE SET
+			trace_id        = excluded.trace_id,
+			parent_id       = excluded.parent_id,
+			name            = excluded.name,
+			start_ns        = excluded.start_ns,
+			end_ns          = excluded.end_ns,
+			status          = excluded.status,
+			attributes_json = excluded.attributes_json`)
+	if err != nil {
+		return fmt.Errorf("store: save spans for %q: %w", runID, err)
+	}
+	defer stmt.Close()
+
+	for _, sp := range spans {
+		attrs, err := json.Marshal(sp.Attributes)
+		if err != nil {
+			return fmt.Errorf("store: marshal span %q: %w", sp.SpanID, err)
+		}
+		if _, err := stmt.ExecContext(ctx,
+			runID, sp.TraceID, sp.SpanID, sp.ParentID, sp.Name,
+			sp.Start.UnixNano(), sp.End.UnixNano(), sp.Status, string(attrs),
+		); err != nil {
+			return fmt.Errorf("store: save span %q: %w", sp.SpanID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: save spans for %q: %w", runID, err)
+	}
+	return nil
+}
+
+// LoadSpans returns a run's spans in start order. A run without recorded
+// spans (including one from before spans were stored) yields an empty slice.
+func (s *sqliteStore) LoadSpans(ctx context.Context, runID string) ([]model.Span, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT trace_id, span_id, parent_id, name, start_ns, end_ns, status, attributes_json
+		FROM spans WHERE run_id = ?
+		ORDER BY start_ns, span_id`, runID)
+	if err != nil {
+		return nil, fmt.Errorf("store: load spans for %q: %w", runID, err)
+	}
+	defer rows.Close()
+
+	spans := make([]model.Span, 0)
+	for rows.Next() {
+		var (
+			sp        model.Span
+			startNS   int64
+			endNS     int64
+			attrsJSON string
+		)
+		if err := rows.Scan(&sp.TraceID, &sp.SpanID, &sp.ParentID, &sp.Name, &startNS, &endNS, &sp.Status, &attrsJSON); err != nil {
+			return nil, fmt.Errorf("store: scan span for %q: %w", runID, err)
+		}
+		sp.Start = time.Unix(0, startNS).UTC()
+		sp.End = time.Unix(0, endNS).UTC()
+		if err := json.Unmarshal([]byte(attrsJSON), &sp.Attributes); err != nil {
+			return nil, fmt.Errorf("store: decode span %q attributes: %w", sp.SpanID, err)
+		}
+		spans = append(spans, sp)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: load spans for %q: %w", runID, err)
+	}
+	return spans, nil
 }
 
 // Latest returns the newest run that is not still marked running, so a crashed

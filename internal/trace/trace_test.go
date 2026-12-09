@@ -2,10 +2,17 @@ package trace
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/hamzahraihan/gauntlet/internal/model"
 )
 
-func TestSetupWithoutEndpointIsNoop(t *testing.T) {
+func TestSetupWithoutEndpointRecordsLocally(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
 	t.Setenv("OTEL_SDK_DISABLED", "")
@@ -13,6 +20,24 @@ func TestSetupWithoutEndpointIsNoop(t *testing.T) {
 	shutdown, err := Setup(context.Background(), "test")
 	if err != nil {
 		t.Fatalf("Setup: %v", err)
+	}
+	_, span := otel.Tracer("test").Start(context.Background(), "work")
+	span.SetAttributes(attribute.String("k", "v"), attribute.Int("n", 3))
+	span.End()
+	traceID := span.SpanContext().TraceID().String()
+
+	spans := TakeSpans(traceID)
+	if len(spans) != 1 {
+		t.Fatalf("TakeSpans returned %d spans, want 1", len(spans))
+	}
+	if spans[0].Name != "work" || spans[0].ParentID != "" {
+		t.Errorf("span = %+v, want a root named work", spans[0])
+	}
+	if spans[0].Attributes["k"] != "v" || spans[0].Attributes["n"] != "3" {
+		t.Errorf("attributes = %v, want k=v n=3", spans[0].Attributes)
+	}
+	if again := TakeSpans(traceID); again != nil {
+		t.Errorf("second TakeSpans = %v, want nil", again)
 	}
 	if err := shutdown(context.Background()); err != nil {
 		t.Fatalf("shutdown: %v", err)
@@ -30,5 +55,28 @@ func TestSetupWithEndpointInstallsAProvider(t *testing.T) {
 	}
 	if err := shutdown(context.Background()); err != nil {
 		t.Fatalf("shutdown: %v", err)
+	}
+}
+
+func TestRenderBuildsATree(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	spans := []model.Span{
+		{SpanID: "c", ParentID: "b", Name: "success-command", Start: t0.Add(3 * time.Second), End: t0.Add(4 * time.Second)},
+		{SpanID: "a", Name: "run", Start: t0, End: t0.Add(10 * time.Second), Attributes: map[string]string{"suite": "fixtures"}},
+		{SpanID: "b", ParentID: "a", Name: "trial", Start: t0.Add(time.Second), End: t0.Add(5 * time.Second), Status: "Error: boom"},
+		{SpanID: "d", ParentID: "not-recorded", Name: "orphan", Start: t0.Add(2 * time.Second), End: t0.Add(2 * time.Second)},
+	}
+	want := strings.Join([]string{
+		"run  10s  suite=fixtures",
+		"└─ trial  4s  [Error: boom]",
+		"   └─ success-command  1s",
+		"orphan",
+		"",
+	}, "\n")
+	if got := Render(spans); got != want {
+		t.Fatalf("Render:\n%s\nwant:\n%s", got, want)
+	}
+	if got := Render(nil); got != "" {
+		t.Fatalf("Render(nil) = %q, want empty", got)
 	}
 }

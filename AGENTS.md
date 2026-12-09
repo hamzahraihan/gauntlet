@@ -53,7 +53,7 @@ Pass rate is passed trials over all trials that ran. Trials that never started a
 - **Agent invocation: declarative.** A profile is a command template in `gauntlet.yaml`; Go spawns it one-shot and waits for exit. TypeScript stays off the critical path.
 - **MCP server: Go** (`internal/mcp`, standard library only), served as `gauntlet serve-mcp` over stdio JSON-RPC. AGENTS.md originally planned TypeScript with the official SDK; ADR 0010 records why that changed. The unscoped npm name is taken, so any published package is scoped.
 - **Storage: SQLite.** Runs, trials, scores and baselines under `.gauntlet/gauntlet.db`.
-- **Tracing: OpenTelemetry.** v1 emits spans for run → trial → success-command execution only; agent-step and tool-call spans wait for a profile with a structured output mode. Spans export over OTLP/HTTP when an endpoint is configured and are a no-op otherwise, so local runs and tests stay offline. Viewable in Langfuse; no local viewer or span table in v1 (ADR 0005).
+- **Tracing: OpenTelemetry.** v1 emits spans for run → trial → success-command execution only; agent-step and tool-call spans wait for a profile with a structured output mode. Spans are always recorded locally and stored in SQLite with the run, so `gauntlet trace [run-id]` renders them offline (ADR 0011); they also export over OTLP/HTTP when an endpoint is configured, so local runs and tests stay offline. Viewable in Langfuse or locally.
 - **Dashboard: later.** Optional small React app. Not needed for v1.
 
 Constraint: development happens on a modest laptop (16GB RAM, HDD, no strong GPU, WSL2). Keep builds light, avoid heavy toolchains and large dependency trees, and never require a local GPU. Models are called through hosted or free-tier APIs.

@@ -68,6 +68,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return cmdRun(args[1:], stdout, stderr)
 	case "report":
 		return cmdReport(args[1:], stdout, stderr)
+	case "trace":
+		return cmdTrace(args[1:], stdout, stderr)
 	case "baseline":
 		return cmdBaseline(args[1:], stdout, stderr)
 	case "compare":
@@ -232,6 +234,16 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		ConfigHash:     fileHash(*configPath),
 		Version:        version(),
 	})
+	// Spans ended when Execute returned, so they are all in the recorder now.
+	// Saving the trace is observability: a failure here must not turn a
+	// scored run into a failed command.
+	if res.Manifest.ID != "" && res.TraceID != "" {
+		if spans := trace.TakeSpans(res.TraceID); len(spans) > 0 {
+			if err := st.SaveSpans(context.Background(), res.Manifest.ID, spans); err != nil {
+				fmt.Fprintf(stderr, "warning: save trace: %v\n", err)
+			}
+		}
+	}
 	if res.Manifest.ID != "" {
 		if table, rerr := report.Render(res); rerr == nil {
 			fmt.Fprint(stdout, table)
@@ -359,6 +371,53 @@ func cmdReport(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprint(stdout, table)
+	return 0
+}
+
+// cmdTrace prints a run's recorded spans as an indented tree.
+func cmdTrace(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("trace", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 1 {
+		fmt.Fprintln(stderr, "usage: gauntlet trace [run-id]")
+		return 2
+	}
+	st, err := store.Open(dbPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "store: %v\n", err)
+		return 1
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	runID := fs.Arg(0)
+	if runID == "" {
+		runID, err = st.Latest(ctx)
+		if err != nil {
+			fmt.Fprintf(stderr, "trace: %v\n", err)
+			return 2
+		}
+	}
+	spans, err := st.LoadSpans(ctx, runID)
+	if err != nil {
+		fmt.Fprintf(stderr, "trace: %v\n", err)
+		return 1
+	}
+	if len(spans) == 0 {
+		if _, err := st.Load(ctx, runID); errors.Is(err, store.ErrRunNotFound) {
+			fmt.Fprintf(stderr, "trace: run %q not found\n", runID)
+		} else {
+			fmt.Fprintf(stderr, "trace: run %s has no recorded spans\n", runID)
+		}
+		return 2
+	}
+	fmt.Fprint(stdout, trace.Render(spans))
 	return 0
 }
 
@@ -620,6 +679,7 @@ usage:
   gauntlet validate [suite] [--config PATH] [--deep] [--offline]
   gauntlet run <suite> [flags]
   gauntlet report [run-id]
+  gauntlet trace [run-id]
   gauntlet baseline set <run-id>
   gauntlet compare <run-id> [--baseline <run-id>]
   gauntlet serve-mcp
@@ -642,6 +702,7 @@ run flags:
 exit codes:
   run: 0 completed (even with failed trials), 1 harness failure/interrupted, 2 invalid input
   report: 0 ok, 2 unknown run
+  trace: 0 ok, 2 unknown run or no recorded spans
   compare: 0 fully covered clean, 1 regression, 2 invalid/insufficient/uncovered
   validate: 0 valid, 1 problems found, 2 unreadable config or suites
 `)

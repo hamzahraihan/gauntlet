@@ -38,6 +38,9 @@ type Store interface {
 	BaselineStore
 	CreateRun(ctx context.Context, m model.RunManifest) error
 	SaveTrial(ctx context.Context, runID string, index int, t model.Trial) error
+	// SaveSpans records a run's spans; LoadSpans returns them in start order.
+	SaveSpans(ctx context.Context, runID string, spans []model.Span) error
+	LoadSpans(ctx context.Context, runID string) ([]model.Span, error)
 	FinishRun(ctx context.Context, runID string, status model.RunStatus, finished time.Time) error
 	// Load returns the manifest and trials ordered by task, profile, index.
 	Load(ctx context.Context, runID string) (model.RunResult, error)

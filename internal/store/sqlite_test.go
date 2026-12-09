@@ -487,3 +487,64 @@ func TestBaselineRejectsUnknownRun(t *testing.T) {
 		t.Fatal("SetBaseline accepted a run that does not exist")
 	}
 }
+
+func TestSpansRoundTrip(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	started := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	if err := st.CreateRun(ctx, testManifest("run-1", started)); err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	root := model.Span{
+		TraceID: "t1", SpanID: "a", Name: "run",
+		Start: started, End: started.Add(4 * time.Second), Status: "Unset",
+	}
+	child := model.Span{
+		TraceID: "t1", SpanID: "b", ParentID: "a", Name: "trial",
+		Start: started.Add(time.Second), End: started.Add(2 * time.Second),
+		Status:     "Error: boom",
+		Attributes: map[string]string{"gauntlet.task": "go-empty-input"},
+	}
+	if err := st.SaveSpans(ctx, "run-1", []model.Span{child, root}); err != nil {
+		t.Fatalf("SaveSpans: %v", err)
+	}
+
+	got, err := st.LoadSpans(ctx, "run-1")
+	if err != nil {
+		t.Fatalf("LoadSpans: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("LoadSpans returned %d spans, want 2", len(got))
+	}
+	// Ordered by start time, not insertion order.
+	if got[0].SpanID != "a" || got[1].SpanID != "b" {
+		t.Fatalf("LoadSpans order = %s, %s; want a, b", got[0].SpanID, got[1].SpanID)
+	}
+	if !got[0].Start.Equal(root.Start) || !got[0].End.Equal(root.End) {
+		t.Errorf("root times = %v..%v, want %v..%v", got[0].Start, got[0].End, root.Start, root.End)
+	}
+	if got[1].ParentID != "a" || got[1].Status != "Error: boom" ||
+		got[1].Attributes["gauntlet.task"] != "go-empty-input" {
+		t.Errorf("child = %+v, want parent a, error status and attributes", got[1])
+	}
+
+	// The upsert replaces by (run, span) instead of duplicating.
+	if err := st.SaveSpans(ctx, "run-1", []model.Span{child}); err != nil {
+		t.Fatalf("SaveSpans again: %v", err)
+	}
+	got, err = st.LoadSpans(ctx, "run-1")
+	if err != nil {
+		t.Fatalf("LoadSpans again: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("after upsert LoadSpans returned %d spans, want 2", len(got))
+	}
+
+	empty, err := st.LoadSpans(ctx, "missing")
+	if err != nil {
+		t.Fatalf("LoadSpans(missing): %v", err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("LoadSpans(missing) = %v, want none", empty)
+	}
+}

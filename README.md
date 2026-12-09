@@ -27,6 +27,7 @@ go build -o gauntlet ./cmd/gauntlet
 ./gauntlet run fixtures --task ts-deep-merge --trials 3   # one task only
 ./gauntlet run public   --trials 3 --parallel 2
 ./gauntlet report                  # latest run
+./gauntlet trace                   # span tree of the latest run
 ```
 
 A task is one YAML file in `suites/<suite>/`:
@@ -161,7 +162,7 @@ Use an absolute path to the binary when `gauntlet` is not on `PATH`.
 
 ## Tracing
 
-Spans for run → trial → success-command export over OTLP/HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set. With no endpoint, tracing is a no-op and local runs stay offline. SQLite under `.gauntlet/` remains the score store; there is no span table or local viewer in v1.
+Spans for run → trial → success-command are recorded locally on every run and stored in SQLite with the run, so `gauntlet trace [run-id]` renders a run's span tree offline (ADR 0011). They also export over OTLP/HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set. `OTEL_SDK_DISABLED=true` turns tracing off entirely. SQLite under `.gauntlet/` remains the score store.
 
 ## Development
 
