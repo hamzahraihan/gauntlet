@@ -409,3 +409,51 @@ func TestIncompleteRunIsFlagged(t *testing.T) {
 		t.Errorf("Markdown should flag an incomplete run\n---\n%s", md)
 	}
 }
+
+// HTML is the static page: it carries the same table facts and escapes every
+// free-form value, since task ids and profile names come from YAML.
+func TestHTMLRendersCellsAndEscapes(t *testing.T) {
+	res := sampleResult()
+	res.Cells[0].TaskID = `x<y>&"z"`
+	res.Cells[0].Profile = `<script>alert(1)</script>`
+
+	out, err := HTML(res)
+	if err != nil {
+		t.Fatalf("HTML: %v", err)
+	}
+	for _, s := range []string{"<!doctype html>", "</html>", "run-20261204-1", "smoke", "completed", "antakarsa", "agentbox", "2/3", "67%", "[20%, 94%]", "$0.05", "3s"} {
+		if !strings.Contains(out, s) {
+			t.Errorf("HTML output missing %q\n---\n%s", s, out)
+		}
+	}
+	if !strings.Contains(out, "x&lt;y&gt;&amp;") {
+		t.Errorf("task id was not escaped\n---\n%s", out)
+	}
+	if strings.Contains(out, "<script>alert(1)</script>") {
+		t.Errorf("profile was not escaped\n---\n%s", out)
+	}
+}
+
+func TestHTMLDeterministicAndEmpty(t *testing.T) {
+	var empty model.RunResult
+	out, err := HTML(empty)
+	if err != nil {
+		t.Fatalf("HTML: %v", err)
+	}
+	if !strings.Contains(out, "No cells.") || !strings.Contains(out, "unknown") {
+		t.Errorf("empty HTML should mark no cells and unknown facts\n---\n%s", out)
+	}
+
+	res := sampleResult()
+	first, err := HTML(res)
+	if err != nil {
+		t.Fatalf("HTML: %v", err)
+	}
+	second, err := HTML(res)
+	if err != nil {
+		t.Fatalf("HTML: %v", err)
+	}
+	if first != second {
+		t.Error("HTML is not deterministic")
+	}
+}

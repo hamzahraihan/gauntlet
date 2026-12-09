@@ -334,6 +334,7 @@ func cmdReport(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "print the run result as JSON instead of a table")
+	htmlOut := fs.Bool("html", false, "print the run result as a self-contained HTML page")
 	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -341,7 +342,11 @@ func cmdReport(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() > 1 {
-		fmt.Fprintln(stderr, "usage: gauntlet report [run-id] [--json]")
+		fmt.Fprintln(stderr, "usage: gauntlet report [run-id] [--json|--html]")
+		return 2
+	}
+	if *jsonOut && *htmlOut {
+		fmt.Fprintln(stderr, "report: choose one of --json or --html")
 		return 2
 	}
 	st, err := store.Open(dbPath)
@@ -366,10 +371,13 @@ func cmdReport(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	res.Cells = run.Aggregate(res.Trials)
-	text := ""
-	if *jsonOut {
+	var text string
+	switch {
+	case *htmlOut:
+		text, err = report.HTML(res)
+	case *jsonOut:
 		text, err = report.JSON(res)
-	} else {
+	default:
 		text, err = report.Render(res)
 	}
 	if err != nil {
@@ -684,7 +692,7 @@ usage:
   gauntlet init [--config PATH]
   gauntlet validate [suite] [--config PATH] [--deep] [--offline]
   gauntlet run <suite> [flags]
-  gauntlet report [run-id] [--json]
+  gauntlet report [run-id] [--json|--html]
   gauntlet trace [run-id]
   gauntlet baseline set <run-id>
   gauntlet compare <run-id> [--baseline <run-id>]

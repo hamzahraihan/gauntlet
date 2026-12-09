@@ -1,7 +1,7 @@
-// Package report renders a finished run as a terminal table and a Markdown
-// artifact. Rendering is pure: it reads only the RunResult it is given, with no
-// file IO, clock or database access, so the same result always renders the same
-// text.
+// Package report renders a finished run as a terminal table and as Markdown,
+// JSON and HTML artifacts. Rendering is pure: it reads only the RunResult it is
+// given, with no file IO, clock or database access, so the same result always
+// renders the same text.
 //
 // PassRate, IntervalLow and IntervalHigh are treated as fractions in [0, 1],
 // matching the CellScore fields. Degradation is never collapsed: the workspace
@@ -12,6 +12,7 @@ package report
 import (
 	"encoding/json"
 	"fmt"
+	"html/template"
 	"math"
 	"strings"
 	"text/tabwriter"
@@ -42,6 +43,17 @@ func JSON(res model.RunResult) (string, error) {
 		return "", err
 	}
 	return string(b) + "\n", nil
+}
+
+// HTML returns the static HTML report: the same header facts, cell table and
+// outcome breakdown as the other formats, as one self-contained page with
+// inline styling and no scripts, for the future results page.
+func HTML(res model.RunResult) (string, error) {
+	var b strings.Builder
+	if err := htmlReport.Execute(&b, newHTMLView(res)); err != nil {
+		return "", err
+	}
+	return b.String(), nil
 }
 
 // Markdown returns the Markdown report: the same header facts, the cell table,
@@ -289,4 +301,148 @@ func kindOrUnknown(s string) string {
 
 func mdEscape(s string) string {
 	return strings.ReplaceAll(s, "|", `\|`)
+}
+
+// htmlReport is the static page. Every model value goes through the template,
+// so html/template escapes task ids, profile names and statuses.
+var htmlReport = template.Must(template.New("report").Parse(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gauntlet report: {{.ID}}</title>
+<style>
+:root { color-scheme: light dark; }
+body { font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; margin: 2rem auto; max-width: 62rem; padding: 0 1rem; }
+h1 { font-size: 1.4rem; margin: 0 0 .5rem; }
+h2 { font-size: 1.05rem; margin: 2rem 0 .5rem; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .15rem 1rem; margin: 0; }
+dt { color: #767676; }
+dd { margin: 0; }
+table { border-collapse: collapse; width: 100%; }
+th, td { padding: .35rem .6rem; border-bottom: 1px solid #8883; text-align: left; vertical-align: top; }
+th { font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; color: #767676; font-weight: 600; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.warn { margin: .75rem 0 0; padding: .5rem .75rem; border-left: 4px solid #b58900; background: #b589001a; }
+.muted { color: #767676; }
+</style>
+</head>
+<body>
+<main>
+<h1>Gauntlet report</h1>
+<dl>
+<dt>run</dt><dd>{{.ID}}</dd>
+<dt>suite</dt><dd>{{.Suite}}</dd>
+<dt>status</dt><dd>{{.Status}}</dd>
+<dt>workspace</dt><dd>{{.Workspace}}</dd>
+<dt>sandbox</dt><dd>{{.Sandbox}}</dd>
+<dt>trials</dt><dd>{{.Trials}} (parallel {{.Parallel}})</dd>
+<dt>started</dt><dd>{{.Started}}</dd>
+</dl>
+{{if .Warning}}<p class="warn">run is {{.Status}}; results may be incomplete</p>{{end}}
+<h2>Cells</h2>
+{{if .Cells}}<table>
+<thead><tr><th>Task</th><th>Profile</th><th>Pass</th><th>Rate</th><th>95% CI</th><th>N</th><th>Not run</th><th>Agent</th><th>Cost</th><th>Diff</th><th>Viol</th></tr></thead>
+<tbody>
+{{range .Cells}}<tr><td>{{.Task}}</td><td>{{.Profile}}</td><td>{{.Pass}}</td><td>{{.Rate}}</td><td>{{.CI}}</td><td class="num">{{.N}}</td><td class="num">{{.NotRun}}</td><td>{{.Agent}}</td><td>{{.Cost}}</td><td class="num">{{.Diff}}</td><td class="num">{{.Viol}}</td></tr>
+{{end}}</tbody>
+</table>{{else}}<p class="muted">No cells.</p>{{end}}
+<h2>Outcomes</h2>
+<table>
+<thead><tr><th>Outcome</th><th>Count</th></tr></thead>
+<tbody>
+{{range .Outcomes}}<tr><td>{{.Name}}</td><td class="num">{{.Count}}</td></tr>
+{{end}}</tbody>
+</table>
+<p class="muted">Pass rate excludes <code>not_run</code> trials: a trial that never started is counted above but not scored.</p>
+</main>
+</body>
+</html>
+`))
+
+type htmlView struct {
+	ID        string
+	Suite     string
+	Status    string
+	Workspace string
+	Sandbox   string
+	Trials    int
+	Parallel  int
+	Started   string
+	Warning   bool
+	Cells     []htmlCell
+	Outcomes  []htmlOutcome
+}
+
+type htmlCell struct {
+	Task    string
+	Profile string
+	Pass    string
+	Rate    string
+	CI      string
+	N       int
+	NotRun  int
+	Agent   string
+	Cost    string
+	Diff    int
+	Viol    int
+}
+
+type htmlOutcome struct {
+	Name  string
+	Count int
+}
+
+func newHTMLView(res model.RunResult) htmlView {
+	m := res.Manifest
+	sandbox := kindOrUnknown(string(m.Sandbox))
+	if m.SandboxNet != "" {
+		sandbox += " (net: " + string(m.SandboxNet) + ")"
+	}
+	if m.SandboxMemoryBytes > 0 {
+		sandbox += " (memory: " + model.FormatBytes(m.SandboxMemoryBytes) + ")"
+	}
+
+	v := htmlView{
+		ID:        orDash(m.ID),
+		Suite:     orDash(m.Suite),
+		Status:    orDash(string(m.Status)),
+		Workspace: kindOrUnknown(string(m.Workspace)),
+		Sandbox:   sandbox,
+		Trials:    m.Trials,
+		Parallel:  m.Parallel,
+		Started:   formatTime(m.StartedAt),
+		Warning:   m.Status != "" && m.Status != model.RunCompleted,
+	}
+
+	for _, c := range res.Cells {
+		v.Cells = append(v.Cells, htmlCell{
+			Task:    orDash(c.TaskID),
+			Profile: orDash(c.Profile),
+			Pass:    fmt.Sprintf("%d/%d", c.Passed, c.Ran),
+			Rate:    formatRate(c),
+			CI:      formatCI(c),
+			N:       c.Ran,
+			NotRun:  c.NotRun,
+			Agent:   formatMeanDuration(c.MeanDuration),
+			Cost:    formatCost(c.MeanCostUSD),
+			Diff:    c.Diff.Files,
+			Viol:    c.Violations,
+		})
+	}
+
+	c := countOutcomes(res)
+	v.Outcomes = []htmlOutcome{
+		{"passed", c.Passed},
+		{"failed", c.Failed},
+		{"timeout", c.Timeout},
+		{"budget_exceeded", c.BudgetExceeded},
+		{"tampered", c.Tampered},
+		{"not_run", c.NotRun},
+	}
+	if c.Other > 0 {
+		v.Outcomes = append(v.Outcomes, htmlOutcome{"other", c.Other})
+	}
+	v.Outcomes = append(v.Outcomes, htmlOutcome{"total", c.total()})
+	return v
 }
