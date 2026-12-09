@@ -15,9 +15,10 @@ import (
 
 // fakeRuns serves a fixed set of runs, oldest to newest, like the SQLite store.
 type fakeRuns struct {
-	ids     []string
-	results map[string]model.RunResult
-	spans   map[string][]model.Span
+	ids       []string
+	results   map[string]model.RunResult
+	spans     map[string][]model.Span
+	baselines map[string]store.Baseline
 }
 
 func (f *fakeRuns) List(ctx context.Context) ([]string, error) { return f.ids, nil }
@@ -32,6 +33,14 @@ func (f *fakeRuns) Load(ctx context.Context, runID string) (model.RunResult, err
 
 func (f *fakeRuns) LoadSpans(ctx context.Context, runID string) ([]model.Span, error) {
 	return f.spans[runID], nil
+}
+
+func (f *fakeRuns) Baseline(ctx context.Context, suite string) (store.Baseline, error) {
+	base, ok := f.baselines[suite]
+	if !ok {
+		return store.Baseline{}, store.ErrNoBaseline
+	}
+	return base, nil
 }
 
 func newFake() *fakeRuns {
@@ -315,5 +324,80 @@ func TestMatrixPageDefaultsToNewestRun(t *testing.T) {
 	empty := New(&fakeRuns{}, Options{})
 	if rec := get(t, empty, "/matrix"); !strings.Contains(rec.Body.String(), "No runs recorded yet.") {
 		t.Error("matrix with no runs should say so")
+	}
+}
+
+// newBaselineFake builds two fixtures runs with enough trials for a verdict:
+// the baseline passed 3/3, the current run passed 2/3 on the same cell
+// (a whole-trial loss) and adds a cell the baseline never had.
+func newBaselineFake() *fakeRuns {
+	f := &fakeRuns{
+		results: map[string]model.RunResult{},
+		spans:   map[string][]model.Span{},
+		baselines: map[string]store.Baseline{
+			"fixtures": {
+				RunID: "20261201T000000-aaaaaa",
+				Cells: []model.CellScore{
+					{TaskID: "go-empty-input", Profile: "deepseek-100m", Passed: 3, Ran: 3, PassRate: 1},
+				},
+			},
+		},
+	}
+	passed := model.Trial{TaskID: "go-empty-input", Profile: "deepseek-100m", Outcome: model.Passed}
+	failed := model.Trial{TaskID: "go-empty-input", Profile: "deepseek-100m", Outcome: model.Failed}
+	newCell := model.Trial{TaskID: "ts-deep-merge", Profile: "deepseek-100m", Outcome: model.Passed}
+	for _, r := range []struct {
+		id     string
+		trials []model.Trial
+	}{
+		{"20261201T000000-aaaaaa", []model.Trial{passed, passed, passed}},
+		{"20261202T000000-bbbbbb", []model.Trial{passed, passed, failed, newCell, newCell, newCell}},
+	} {
+		f.ids = append(f.ids, r.id)
+		f.results[r.id] = model.RunResult{
+			Manifest: model.RunManifest{ID: r.id, Suite: "fixtures", Status: model.RunCompleted},
+			Trials:   r.trials,
+		}
+	}
+	return f
+}
+
+func TestBaselinePageShowsRegressionAgainstStoredBaseline(t *testing.T) {
+	h := New(newBaselineFake(), Options{})
+	rec := get(t, h, "/baseline?suite=fixtures")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET baseline = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"Baseline regressions", "20261202T000000-bbbbbb", "20261201T000000-aaaaaa",
+		"go-empty-input", "deepseek-100m", "3/3 (100%)", "2/3 (67%)",
+		"regressed", "1 regressed", "cell-bad",
+		"ts-deep-merge", "no-baseline",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("baseline page missing %q\n---\n%s", want, body)
+		}
+	}
+
+	// With no suite, the newest run's suite is used.
+	body = get(t, h, "/baseline").Body.String()
+	if !strings.Contains(body, "regressed") {
+		t.Error("default baseline page should compare the newest run's suite")
+	}
+}
+
+func TestBaselinePageWithoutBaselineOrRuns(t *testing.T) {
+	h := New(newFake(), Options{})
+	body := get(t, h, "/baseline?suite=fixtures").Body.String()
+	if !strings.Contains(body, "No baseline set for suite") {
+		t.Errorf("baseline page should say when no baseline is set:\n%s", body)
+	}
+	if body := get(t, h, "/baseline?suite=nope").Body.String(); !strings.Contains(body, "No runs match.") {
+		t.Error("baseline page for an unknown suite should say no runs match")
+	}
+	empty := New(&fakeRuns{}, Options{})
+	if rec := get(t, empty, "/baseline"); !strings.Contains(rec.Body.String(), "No runs recorded yet.") {
+		t.Error("baseline with no runs should say so")
 	}
 }

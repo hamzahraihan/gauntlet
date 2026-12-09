@@ -1,7 +1,8 @@
 // Package dashboard serves recorded runs as read-only pages and JSON over
 // HTTP: an index of runs, a run's report, its span tree, a task by profile
-// matrix and the raw results. The report and trace renderers are reused, so
-// the web view and the terminal output never drift apart.
+// matrix, a baseline regression view and the raw results. The report and
+// trace renderers are reused, so the web view and the terminal output never
+// drift apart.
 package dashboard
 
 import (
@@ -16,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hamzahraihan/gauntlet/internal/compare"
 	"github.com/hamzahraihan/gauntlet/internal/model"
 	"github.com/hamzahraihan/gauntlet/internal/report"
 	"github.com/hamzahraihan/gauntlet/internal/run"
@@ -28,6 +30,7 @@ type Runs interface {
 	List(ctx context.Context) ([]string, error)
 	Load(ctx context.Context, runID string) (model.RunResult, error)
 	LoadSpans(ctx context.Context, runID string) ([]model.Span, error)
+	Baseline(ctx context.Context, suite string) (store.Baseline, error)
 }
 
 // Options configure a dashboard handler.
@@ -51,6 +54,7 @@ func New(runs Runs, opts Options) http.Handler {
 	mux.HandleFunc("GET /run/{id}/trace", h.tracePage)
 	mux.HandleFunc("GET /compare", h.comparePage)
 	mux.HandleFunc("GET /matrix", h.matrixPage)
+	mux.HandleFunc("GET /baseline", h.baselinePage)
 	mux.HandleFunc("GET /api/runs", h.api)
 	mux.HandleFunc("GET /api/runs/{id}", h.apiRun)
 	return mux
@@ -245,6 +249,85 @@ func (h *handler) matrixPage(w http.ResponseWriter, r *http.Request) {
 		view.Profiles, view.Rows = buildMatrix(res.Cells)
 	}
 	writePage(w, matrixHTML, view)
+}
+
+// baselinePage compares the newest run in a suite against the suite's stored
+// baseline, using the same verdicts as `gauntlet compare`. The suite comes
+// from ?suite=, then the server default, then the newest run overall.
+func (h *handler) baselinePage(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	view := baselineView{Note: "No runs recorded yet."}
+
+	suite := h.opts.Suite
+	if q := r.URL.Query(); q.Has("suite") {
+		suite = q.Get("suite")
+	}
+	results, err := h.recent(ctx, Options{Limit: 1, Suite: suite})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if len(results) == 0 {
+		if suite != "" {
+			view.Note = "No runs match."
+			view.Suite = suite
+		}
+		writePage(w, baselineHTML, view)
+		return
+	}
+	current := results[0]
+	view.Suite = current.Manifest.Suite
+
+	base, err := h.runs.Baseline(ctx, view.Suite)
+	if errors.Is(err, store.ErrNoBaseline) {
+		view.Note = fmt.Sprintf("No baseline set for suite %q.", view.Suite)
+		writePage(w, baselineHTML, view)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if current.Manifest.ID == base.RunID {
+		view.Note = "The newest run is the baseline; run something newer to compare against it."
+		writePage(w, baselineHTML, view)
+		return
+	}
+	if len(current.Cells) == 0 {
+		view.Note = "The newest run has no cells to compare."
+		writePage(w, baselineHTML, view)
+		return
+	}
+
+	// The frozen baseline cells are the reference, even if the baseline run's
+	// trials were re-aggregated since; Compare still needs its manifest for
+	// drift warnings.
+	baseline, err := h.loadAggregated(ctx, base.RunID)
+	if err != nil {
+		writeRunError(w, r, err)
+		return
+	}
+	baseline.Cells = base.Cells
+	if len(baseline.Cells) == 0 {
+		view.Note = "The baseline has no cells to compare against."
+		writePage(w, baselineHTML, view)
+		return
+	}
+	rep, err := compare.Compare(current, baseline)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	view.Note = ""
+	view.Baseline = summarize(baseline)
+	view.Current = summarize(current)
+	view.Regressions = rep.Regressions
+	view.Improved = rep.Improved
+	view.Insufficient = rep.Insufficient
+	view.Warnings = rep.Warnings
+	view.Rows = baselineRows(rep.Cells)
+	writePage(w, baselineHTML, view)
 }
 
 func (h *handler) api(w http.ResponseWriter, r *http.Request) {
@@ -486,6 +569,58 @@ func cellClass(c model.CellScore) string {
 	}
 }
 
+// baselineView backs the baseline regression page.
+type baselineView struct {
+	Suite        string
+	Baseline     runSummary
+	Current      runSummary
+	Regressions  int
+	Improved     int
+	Insufficient int
+	Warnings     []string
+	Rows         []baselineRow
+	Note         string
+}
+
+// baselineRow is one cell's verdict against the baseline.
+type baselineRow struct {
+	Task    string
+	Profile string
+	Base    string
+	Cur     string
+	Verdict string
+	Class   string
+}
+
+func baselineRows(cells []compare.Cell) []baselineRow {
+	rows := make([]baselineRow, 0, len(cells))
+	for _, c := range cells {
+		row := baselineRow{Task: c.TaskID, Profile: c.Profile, Base: "-", Cur: "-", Verdict: string(c.Verdict), Class: verdictClass(c.Verdict)}
+		if c.HasBaseline {
+			row.Base = cellRate(c.Baseline)
+		}
+		if c.HasCurrent {
+			row.Cur = cellRate(c.Current)
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// verdictClass shades a baseline verdict like a matrix cell.
+func verdictClass(v compare.Verdict) string {
+	switch v {
+	case compare.Regressed:
+		return "cell-bad"
+	case compare.Improved:
+		return "cell-good"
+	case compare.Clean:
+		return ""
+	default:
+		return "cell-none"
+	}
+}
+
 // writePage renders tmpl into a buffer first, so template errors still end as
 // a clean 500 instead of half a page with a 200.
 func writePage(w http.ResponseWriter, tmpl *template.Template, data any) {
@@ -522,6 +657,7 @@ var indexHTML = template.Must(template.New("index").Parse(`<!doctype html>
 <body>
 <main>
 <h1>Gauntlet runs</h1>
+<p><a href="/baseline">baseline</a> · <a href="/compare">compare</a> · <a href="/matrix">matrix</a></p>
 <form method="get" action="/">
 <input type="text" name="suite" value="{{.Suite}}" placeholder="suite" size="12">
 <input type="number" name="limit" value="{{.Limit}}" min="1" style="width: 5rem">
@@ -620,6 +756,46 @@ td.cell-none { color: #767676; }
 {{range .Rows}}<tr><td>{{.Task}}</td>{{range .Cells}}<td{{if .Class}} class="{{.Class}}"{{end}}>{{.Text}}</td>{{end}}</tr>
 {{end}}</tbody>
 </table>{{else}}<p class="muted">This run has no cells.</p>{{end}}
+{{end}}
+<p><a href="/">back to runs</a></p>
+</main>
+</body>
+</html>
+`))
+
+var baselineHTML = template.Must(template.New("baseline").Parse(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gauntlet baseline{{if .Suite}}: {{.Suite}}{{end}}</title>
+<style>
+` + pageStyle + `
+td.cell-good { background: #2e7d3222; }
+td.cell-mid { background: #b5890022; }
+td.cell-bad { background: #b3261e22; }
+td.cell-none { color: #767676; }
+</style>
+</head>
+<body>
+<main>
+<h1>Baseline regressions</h1>
+<form method="get" action="/baseline">
+<input type="text" name="suite" value="{{.Suite}}" placeholder="suite" size="16">
+<button type="submit">Show</button>
+</form>
+{{if .Note}}<p class="muted">{{.Note}}</p>{{else}}
+<p>newest <a href="/run/{{.Current.ID}}">{{.Current.ID}}</a> (started {{.Current.Started}}) against baseline <a href="/run/{{.Baseline.ID}}">{{.Baseline.ID}}</a> (started {{.Baseline.Started}})</p>
+<p>{{.Regressions}} regressed · {{.Improved}} improved · {{.Insufficient}} insufficient</p>
+{{if .Warnings}}<ul>
+{{range .Warnings}}<li>{{.}}</li>
+{{end}}</ul>{{end}}
+{{if .Rows}}<table>
+<thead><tr><th>Task</th><th>Profile</th><th>Baseline</th><th>Current</th><th>Verdict</th></tr></thead>
+<tbody>
+{{range .Rows}}<tr><td>{{.Task}}</td><td>{{.Profile}}</td><td>{{.Base}}</td><td>{{.Cur}}</td><td{{if .Class}} class="{{.Class}}"{{end}}>{{.Verdict}}</td></tr>
+{{end}}</tbody>
+</table>{{else}}<p class="muted">No cells to compare.</p>{{end}}
 {{end}}
 <p><a href="/">back to runs</a></p>
 </main>
