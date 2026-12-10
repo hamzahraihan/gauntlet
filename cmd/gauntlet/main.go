@@ -465,10 +465,12 @@ func cmdResults(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// cmdRuns lists recorded runs, newest first.
+// cmdRuns lists recorded runs, newest first. With --clean it first marks any
+// run still recorded as running (its process died) as incomplete.
 func cmdRuns(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("runs", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	clean := fs.Bool("clean", false, "mark runs left running by an interrupted process as incomplete")
 	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -476,7 +478,7 @@ func cmdRuns(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintln(stderr, "usage: gauntlet runs")
+		fmt.Fprintln(stderr, "usage: gauntlet runs [--clean]")
 		return 2
 	}
 	st, err := store.Open(dbPath)
@@ -495,6 +497,25 @@ func cmdRuns(args []string, stdout, stderr io.Writer) int {
 	if len(ids) == 0 {
 		fmt.Fprintln(stdout, "No runs recorded.")
 		return 0
+	}
+	if *clean {
+		marked := 0
+		for _, id := range ids {
+			res, err := st.Load(ctx, id)
+			if err != nil {
+				fmt.Fprintf(stderr, "runs: %v\n", err)
+				return 1
+			}
+			if res.Manifest.Status != model.RunRunning {
+				continue
+			}
+			if err := st.FinishRun(ctx, id, model.RunIncomplete, time.Now().UTC()); err != nil {
+				fmt.Fprintf(stderr, "runs: %v\n", err)
+				return 1
+			}
+			marked++
+		}
+		fmt.Fprintf(stdout, "marked %d abandoned run(s) incomplete\n\n", marked)
 	}
 	fmt.Fprintf(stdout, "%-24s  %-12s  %-10s  %s\n", "RUN", "SUITE", "STATUS", "STARTED")
 	for i := len(ids) - 1; i >= 0; i-- {
@@ -856,7 +877,7 @@ usage:
   gauntlet run <suite> [flags]
   gauntlet report [run-id] [--json|--html]
   gauntlet results [--suite NAME] [--limit N] [run-id ...]
-  gauntlet runs
+  gauntlet runs [--clean]
   gauntlet dashboard [--addr HOST:PORT] [--suite NAME] [--limit N]
   gauntlet trace [run-id]
   gauntlet baseline set <run-id>
