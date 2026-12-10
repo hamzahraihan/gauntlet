@@ -80,6 +80,8 @@ Cost and tokens are recorded only when the agent reports them. Unknown is `n/a`,
 
 ## Example results
 
+The same recorded runs as a browsable page: <https://hamzahraihan.github.io/gauntlet/results/>
+
 ### Fixtures
 
 Real run on 2026-12-10, Windows 11, both profiles OpenCode with free hosted models. Four self-owned fixture tasks, three trials each:
