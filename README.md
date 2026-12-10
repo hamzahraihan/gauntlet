@@ -81,42 +81,49 @@ Cost and tokens are recorded only when the agent reports them. Unknown is `n/a`,
 
 ### Fixtures
 
-Real run on 2026-12-05, Windows 11, both profiles OpenCode with free hosted models. Two self-owned fixture tasks, three trials each:
+Real run on 2026-12-10, Windows 11, both profiles OpenCode with free hosted models. Four self-owned fixture tasks, three trials each:
 
 ```
-TASK            PROFILE         PASS  RATE  95% CI       N  NOT_RUN  AGENT      COST  DIFF  VIOL
-go-empty-input  deepseek-flash  3/3   100%  [44%, 100%]  3  0        1m3.512s   n/a   1     0
-go-empty-input  flint           3/3   100%  [44%, 100%]  3  0        1m42.976s  n/a   1     0
-ts-fifo-queue   deepseek-flash  3/3   100%  [44%, 100%]  3  0        59.104s    n/a   1     0
-ts-fifo-queue   flint           3/3   100%  [44%, 100%]  3  0        1m0.668s   n/a   1     0
+TASK               PROFILE        PASS  RATE  95% CI       N  NOT_RUN  AGENT
+go-empty-input     deepseek-100m  3/3   100%  [44%, 100%]  3  0        3m17.38s
+go-empty-input     iceman         3/3   100%  [44%, 100%]  3  0        1m38.418s
+go-rotate-aliasing deepseek-100m  3/3   100%  [44%, 100%]  3  0        2m59.42s
+go-rotate-aliasing iceman         3/3   100%  [44%, 100%]  3  0        3m16.376s
+ts-deep-merge      deepseek-100m  3/3   100%  [44%, 100%]  3  0        3m18.528s
+ts-deep-merge      iceman         3/3   100%  [44%, 100%]  3  0        1m10.541s
+ts-fifo-queue      deepseek-100m  3/3   100%  [44%, 100%]  3  0        3m14.961s
+ts-fifo-queue      iceman         3/3   100%  [44%, 100%]  3  0        52.626s
 
-outcomes: passed 12, failed 0, timeout 0, budget_exceeded 0, tampered 0, not_run 0
+outcomes: passed 24, failed 0, timeout 0, budget_exceeded 0, tampered 0, not_run 0
 ```
 
-Both models solved both fixtures in every trial, so this run does not separate them; it establishes that the harness and profiles work end to end. Three trials cannot separate 3/3 from 2/3 with confidence, which is why the interval is printed beside the rate. An earlier run without the pinned agent produced timeouts after the local agent plugin switched models mid-session; those numbers were discarded rather than published. The profile names are the ones recorded in that run; the checked-in config has since moved to the free models that still had quota.
+Both profiles solved all four fixtures in every trial, so this run does not separate them; it establishes that the harness and profiles work end to end. Three trials cannot separate 3/3 from 2/3 with confidence, which is why the interval is printed beside the rate. An earlier run without the pinned agent produced timeouts after the local agent plugin switched models mid-session; those numbers were discarded rather than published.
 
 ### Public tasks
 
-Three tasks from small MIT-licensed repositories — `rivo/uniseg`, `mattn/go-runewidth` and `tidwall/gjson` — each pinned to a full SHA that is red before the agent runs and green after a source-only fix. `validate --deep` rejects them if they are not red. Run on 2026-12-05 with the `deepseek-100m` profile:
+Three tasks from small MIT-licensed repositories — `rivo/uniseg`, `mattn/go-runewidth` and `tidwall/gjson` — each pinned to a full SHA that is red before the agent runs and green after a source-only fix. `validate --deep` rejects them if they are not red. Run on 2026-12-10 with both current profiles:
 
 ```
-TASK                     PROFILE        PASS  RATE  95% CI      N  NOT_RUN  AGENT      COST  DIFF  VIOL
-gjson-invalid-utf8       deepseek-100m  0/3   0%    [0%, 56%]   3  0        8m0.438s   n/a   1     0
-runewidth-neutral-width  deepseek-100m  1/3   33%   [6%, 79%]   3  0        7m42.813s  n/a   1     0
-uniseg-grapheme-zwj      deepseek-100m  2/3   67%   [21%, 94%]  3  0        6m51.022s  n/a   1     0
+TASK                     PROFILE        PASS  RATE  95% CI      N  NOT_RUN  AGENT
+gjson-invalid-utf8       deepseek-100m  0/3   0%    [0%, 56%]   3  0        8m0.563s
+gjson-invalid-utf8       iceman         3/3   100%  [44%, 100%]  3  0        2m56.301s
+runewidth-neutral-width  deepseek-100m  1/3   33%   [6%, 79%]   3  0        7m52.831s
+runewidth-neutral-width  iceman         3/3   100%  [44%, 100%]  3  0        4m46.429s
+uniseg-grapheme-zwj      deepseek-100m  0/3   0%    [0%, 56%]   3  0        8m0.712s
+uniseg-grapheme-zwj      iceman         3/3   100%  [44%, 100%]  3  0        6m17.633s
 
-outcomes: passed 3, failed 0, timeout 6, budget_exceeded 0, tampered 0, not_run 0
+outcomes: passed 10, failed 0, timeout 8, budget_exceeded 0, tampered 0, not_run 0
 ```
 
-Six of the nine trials hit the eight-minute wall-clock budget. In the trials inspected, the agent had already produced a passing `go test ./...` before it was killed, so these timeouts measure provider throughput, not wrong fixes. Gauntlet does not award a pass until the agent exits and the success command runs, which is why they are scored `timeout` and counted in N. A slower provider makes budget pressure visible instead of hiding it.
+Eight of the eighteen trials hit the eight-minute wall-clock budget, and every one of them is a `deepseek-100m` trial (mean agent times sit at the cap); `iceman` passed 9/9 on the same tasks. Gauntlet does not award a pass until the agent exits and the success command runs, which is why those trials are scored `timeout` and counted in N: they measure provider throughput against the budget, not wrong fixes. A slower provider makes budget pressure visible instead of hiding it.
 
 Manifests and generated reports for both runs are in [`docs/results/`](docs/results/).
 
 ## Baselines and regressions
 
 ```sh
-./gauntlet baseline set 20261205T093852-916da9
-./gauntlet compare 20261205T090000-abcdef
+./gauntlet baseline set 20261210T101828-e2a047
+./gauntlet compare 20261210T133026-502d4a
 ```
 
 `compare` exits `0` only when every cell is covered and clean, `1` on a regression, and `2` when input is invalid, evidence is insufficient, a cell has no baseline, or a task's commit/spec changed and the cells are not comparable. A baseline snapshots its cells, so later trial pruning cannot rewrite history.

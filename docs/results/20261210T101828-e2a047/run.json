@@ -1,0 +1,55 @@
+{
+  "id": "20261210T101828-e2a047",
+  "suite": "fixtures",
+  "started_at": "2026-12-10T10:18:28.9388899+07:00",
+  "finished_at": "2026-12-10T10:50:28.5212682+07:00",
+  "status": "completed",
+  "gauntlet_version": "v0.0.0-20261210023051-533460bd4060+dirty",
+  "go_version": "go1.27.1",
+  "os": "windows",
+  "arch": "amd64",
+  "git_version": "2.49.0.windows.1",
+  "workspace": "git-worktree",
+  "sandbox": "none",
+  "trials": 3,
+  "parallel": 2,
+  "config_hash": "5a49834521db15b93faedacb6192677771b51b206717efa60dcd6ca1226063cf",
+  "tasks": [
+    {
+      "id": "go-empty-input",
+      "repo": "https://github.com/hamzahraihan/gauntlet-fixtures",
+      "commit": "0d85c7e16f0f912a2b5597ec2bad65ca998c2ff5",
+      "spec_hash": "b08c9362ce421e031166eada6adf4d7db63724ac09dd5cd0dfd8e5d1e0ea2f1f"
+    },
+    {
+      "id": "go-rotate-aliasing",
+      "repo": "https://github.com/hamzahraihan/gauntlet-fixtures",
+      "commit": "c0af7f550375090de873d21c300765c6178b271f",
+      "spec_hash": "74dda9e4d2d87716f0e584d7893524ca65a74a0e65b1d41855a8b3135bf366b1"
+    },
+    {
+      "id": "ts-deep-merge",
+      "repo": "https://github.com/hamzahraihan/gauntlet-fixtures",
+      "commit": "4750a92b665d764b4ca699ba303638810b5fa775",
+      "spec_hash": "1bb26f926dc5fb79747e34953178128b5eeeacab7c651417f99a29f31d44599c"
+    },
+    {
+      "id": "ts-fifo-queue",
+      "repo": "https://github.com/hamzahraihan/gauntlet-fixtures",
+      "commit": "0d85c7e16f0f912a2b5597ec2bad65ca998c2ff5",
+      "spec_hash": "cd91a0edd00c1ec1e90f31a26f034db1ba483b3faa712606776dbca053d14670"
+    }
+  ],
+  "profiles": [
+    {
+      "name": "deepseek-100m",
+      "agent": "opencode",
+      "command": "opencode run --standalone --archived --agent build --model 100millionseek/deepseek-v4.1-flash-free --auto --file \"{{prompt_file}}\" \"Complete the task in the attached file. Work in the current repository.\""
+    },
+    {
+      "name": "iceman",
+      "agent": "opencode",
+      "command": "opencode run --standalone --archived --agent build --model opencode/iceman-free --auto --file \"{{prompt_file}}\" \"Complete the task in the attached file. Work in the current repository.\""
+    }
+  ]
+}

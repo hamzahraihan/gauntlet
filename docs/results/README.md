@@ -10,8 +10,8 @@ manifest and the Markdown report:
 
 | Run | Suite | Profiles | Trials | Outcomes |
 | --- | --- | --- | --- | --- |
-| `20261205T093852-916da9` | fixtures | deepseek-flash, flint | 3 | 12 passed |
-| `20261205T110017-a01b2b` | public | deepseek-100m | 3 | 3 passed, 6 timeout |
+| `20261210T101828-e2a047` | fixtures | deepseek-100m, iceman | 3 | 24 passed |
+| `20261210T133026-502d4a` | public | deepseek-100m, iceman | 3 | 10 passed, 8 timeout |
 
 `index.html` renders both runs as one static page, using the same renderer
 as `gauntlet results`. It comes from the local SQLite store (the rows these
@@ -19,7 +19,7 @@ snapshots were copied from), so regenerate it after recording runs:
 
 ```sh
 go build -o gauntlet ./cmd/gauntlet
-./gauntlet results 20261205T110017-a01b2b 20261205T093852-916da9 > docs/results/index.html
+./gauntlet results 20261210T133026-502d4a 20261210T101828-e2a047 > docs/results/index.html
 ```
 
 Explicit run ids are stitched in the order given; with no ids, `gauntlet
