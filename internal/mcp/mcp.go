@@ -179,6 +179,30 @@ func tools() []tool {
 				},
 			},
 		},
+		{
+			Name:        "trace",
+			Description: "Render the span tree recorded for a run (default: the latest run).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"run_id": map[string]any{"type": "string", "description": "run id (default: latest)"},
+				},
+			},
+		},
+		{
+			Name: "compare",
+			Description: "Compare a run against a baseline (default: the stored baseline for the suite) " +
+				"and report the verdict. A regression exits non-zero, so the tool result is marked " +
+				"as an error with the verdict text.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"run_id"},
+				"properties": map[string]any{
+					"run_id":   map[string]any{"type": "string", "description": "current run id"},
+					"baseline": map[string]any{"type": "string", "description": "baseline run id (default: stored baseline for the suite)"},
+				},
+			},
+		},
 	}
 }
 
@@ -267,6 +291,22 @@ func toolArgs(name string, a map[string]any) ([]string, error) {
 		args := []string{"report"}
 		if v := strArg(a, "run_id"); v != "" {
 			args = append(args, v)
+		}
+		return args, nil
+	case "trace":
+		args := []string{"trace"}
+		if v := strArg(a, "run_id"); v != "" {
+			args = append(args, v)
+		}
+		return args, nil
+	case "compare":
+		runID := strArg(a, "run_id")
+		if runID == "" {
+			return nil, errors.New("compare: run_id is required")
+		}
+		args := []string{"compare", runID}
+		if v := strArg(a, "baseline"); v != "" {
+			args = append(args, "--baseline", v)
 		}
 		return args, nil
 	default:

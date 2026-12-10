@@ -167,8 +167,8 @@ func TestServeMCPEndToEnd(t *testing.T) {
 		name, _ := entry["name"].(string)
 		names = append(names, name)
 	}
-	if got := strings.Join(names, ","); got != "validate,run,report" {
-		t.Fatalf("tools = %s, want validate,run,report", got)
+	if got := strings.Join(names, ","); got != "validate,run,report,trace,compare" {
+		t.Fatalf("tools = %s, want validate,run,report,trace,compare", got)
 	}
 
 	validate := c.call("tools/call", map[string]any{"name": "validate", "arguments": map[string]any{}})

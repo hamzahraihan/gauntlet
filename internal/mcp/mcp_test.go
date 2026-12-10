@@ -88,7 +88,7 @@ func TestToolsListExposesTheCLI(t *testing.T) {
 	for _, item := range raw {
 		names = append(names, item.(map[string]any)["name"].(string))
 	}
-	want := []string{"validate", "run", "report"}
+	want := []string{"validate", "run", "report", "trace", "compare"}
 	if !reflect.DeepEqual(names, want) {
 		t.Errorf("tools = %v, want %v", names, want)
 	}
@@ -136,6 +136,29 @@ func TestToolCallReportsFailure(t *testing.T) {
 	}
 }
 
+func TestToolCallMapsTraceAndCompare(t *testing.T) {
+	cases := []struct {
+		line string
+		want []string
+	}{
+		{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"trace","arguments":{"run_id":"r1"}}}`, []string{"trace", "r1"}},
+		{`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"trace","arguments":{}}}`, []string{"trace"}},
+		{`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"compare","arguments":{"run_id":"r2","baseline":"r1"}}}`, []string{"compare", "r2", "--baseline", "r1"}},
+		{`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"compare","arguments":{"run_id":"r2"}}}`, []string{"compare", "r2"}},
+	}
+	for _, c := range cases {
+		var got []string
+		dispatch := func(args []string, stdout, stderr io.Writer) int {
+			got = args
+			return 0
+		}
+		serve(t, dispatch, c.line)
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: dispatch args = %v, want %v", c.line, got, c.want)
+		}
+	}
+}
+
 func TestToolCallRejectsUnknownToolAndMissingSuite(t *testing.T) {
 	cases := []struct {
 		line string
@@ -143,6 +166,7 @@ func TestToolCallRejectsUnknownToolAndMissingSuite(t *testing.T) {
 	}{
 		{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nope","arguments":{}}}`, `unknown tool "nope"`},
 		{`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run","arguments":{}}}`, "suite is required"},
+		{`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"compare","arguments":{}}}`, "run_id is required"},
 	}
 	for _, c := range cases {
 		resps := serve(t, func([]string, io.Writer, io.Writer) int { return 0 }, c.line)
