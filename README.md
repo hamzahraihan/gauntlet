@@ -27,6 +27,7 @@ go build -o gauntlet ./cmd/gauntlet
 ./gauntlet run fixtures --task ts-deep-merge --trials 3   # one task only
 ./gauntlet run public   --trials 3 --parallel 2
 ./gauntlet report                  # latest run
+./gauntlet runs                    # every recorded run, newest first
 ./gauntlet trace                   # span tree of the latest run
 ./gauntlet results > results.html   # every recorded run as one page
 ./gauntlet dashboard               # browse runs at http://127.0.0.1:8080

@@ -72,6 +72,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return cmdReport(args[1:], stdout, stderr)
 	case "results":
 		return cmdResults(args[1:], stdout, stderr)
+	case "runs":
+		return cmdRuns(args[1:], stdout, stderr)
 	case "dashboard":
 		return cmdDashboard(args[1:], stdout, stderr)
 	case "trace":
@@ -463,6 +465,50 @@ func cmdResults(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// cmdRuns lists recorded runs, newest first.
+func cmdRuns(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("runs", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "usage: gauntlet runs")
+		return 2
+	}
+	st, err := store.Open(dbPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "store: %v\n", err)
+		return 1
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	ids, err := st.List(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "runs: %v\n", err)
+		return 1
+	}
+	if len(ids) == 0 {
+		fmt.Fprintln(stdout, "No runs recorded.")
+		return 0
+	}
+	fmt.Fprintf(stdout, "%-24s  %-12s  %-10s  %s\n", "RUN", "SUITE", "STATUS", "STARTED")
+	for i := len(ids) - 1; i >= 0; i-- {
+		res, err := st.Load(ctx, ids[i])
+		if err != nil {
+			fmt.Fprintf(stderr, "runs: %v\n", err)
+			return 1
+		}
+		m := res.Manifest
+		fmt.Fprintf(stdout, "%-24s  %-12s  %-10s  %s\n", m.ID, m.Suite, m.Status, m.StartedAt.UTC().Format("2006-01-02 15:04"))
+	}
+	return 0
+}
+
 // cmdDashboard serves recorded runs as read-only web pages.
 func cmdDashboard(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("dashboard", flag.ContinueOnError)
@@ -810,6 +856,7 @@ usage:
   gauntlet run <suite> [flags]
   gauntlet report [run-id] [--json|--html]
   gauntlet results [--suite NAME] [--limit N] [run-id ...]
+  gauntlet runs
   gauntlet dashboard [--addr HOST:PORT] [--suite NAME] [--limit N]
   gauntlet trace [run-id]
   gauntlet baseline set <run-id>
@@ -834,6 +881,7 @@ run flags:
 exit codes:
   run: 0 completed (even with failed trials), 1 harness failure/interrupted, 2 invalid input
   report: 0 ok, 2 unknown run
+  runs: 0 ok, 2 invalid input
   trace: 0 ok, 2 unknown run or no recorded spans
   compare: 0 fully covered clean, 1 regression, 2 invalid/insufficient/uncovered
   validate: 0 valid, 1 problems found, 2 unreadable config or suites
