@@ -173,6 +173,8 @@ go test ./...
 go vet ./...
 ```
 
+CI (`.github/workflows/ci.yml`) runs the same checks on Ubuntu and Windows for every push and pull request.
+
 - `docs/decisions/` — ADRs for the choices that were hard to reverse.
 - `GLOSSARY.md` — the domain vocabulary (run, trial, cell, tampered, baseline).
 - `AGENTS.md` — the project brief and rules.
