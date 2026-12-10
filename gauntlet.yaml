@@ -23,3 +23,20 @@ profiles:
   - name: iceman
     agent: opencode
     command: 'opencode run --standalone --archived --agent build --model opencode/iceman-free --auto --file "{{prompt_file}}" "Complete the task in the attached file. Work in the current repository."'
+
+# Any non-interactive CLI can be a profile; the runner only needs a command
+# that reads the task and exits. The three below compare whole agent
+# harnesses (Claude Code, Codex, Gemini CLI), not just models. They are
+# commented out because none is installed and authenticated on this machine
+# today (claude crashes on startup, the Gemini account is disabled, codex is
+# absent); uncomment one after installing it and signing in. Each feeds the
+# prompt file on stdin, which works under both sh and cmd.
+#  - name: claude-code
+#    agent: claude-code
+#    command: 'claude -p "Complete the task described on stdin. Work in the current repository." --allowedTools "Bash,Read,Edit" < "{{prompt_file}}"'
+#  - name: codex
+#    agent: codex
+#    command: 'codex exec --sandbox workspace-write --skip-git-repo-check < "{{prompt_file}}"'
+#  - name: gemini-cli
+#    agent: gemini-cli
+#    command: 'gemini --skip-trust --yolo -p "Complete the task described on stdin. Work in the current repository." < "{{prompt_file}}"'
