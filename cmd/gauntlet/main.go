@@ -399,15 +399,11 @@ func cmdResults(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("results", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	suiteName := fs.String("suite", "", "only include runs from this suite")
-	limit := fs.Int("limit", 20, "maximum runs to include, newest first")
+	limit := fs.Int("limit", 20, "maximum runs to include, newest first (ignored when run ids are given)")
 	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
-		return 2
-	}
-	if fs.NArg() > 0 {
-		fmt.Fprintln(stderr, "usage: gauntlet results [--suite NAME] [--limit N]")
 		return 2
 	}
 	if *limit < 1 {
@@ -422,16 +418,34 @@ func cmdResults(args []string, stdout, stderr io.Writer) int {
 	defer st.Close()
 
 	ctx := context.Background()
-	ids, err := st.List(ctx)
-	if err != nil {
-		fmt.Fprintf(stderr, "results: %v\n", err)
-		return 1
-	}
-	results := make([]model.RunResult, 0, *limit)
-	for i := len(ids) - 1; i >= 0 && len(results) < *limit; i-- {
-		res, err := st.Load(ctx, ids[i])
+	explicit := fs.Args()
+	var ordered []string
+	if len(explicit) > 0 {
+		seen := make(map[string]bool, len(explicit))
+		for _, id := range explicit {
+			if !seen[id] {
+				seen[id] = true
+				ordered = append(ordered, id)
+			}
+		}
+	} else {
+		ids, err := st.List(ctx)
 		if err != nil {
 			fmt.Fprintf(stderr, "results: %v\n", err)
+			return 1
+		}
+		for i := len(ids) - 1; i >= 0; i-- {
+			ordered = append(ordered, ids[i])
+		}
+	}
+	results := make([]model.RunResult, 0, len(ordered))
+	for _, id := range ordered {
+		if len(explicit) == 0 && len(results) >= *limit {
+			break
+		}
+		res, err := st.Load(ctx, id)
+		if err != nil {
+			fmt.Fprintf(stderr, "results: load run %q: %v\n", id, err)
 			return 2
 		}
 		if *suiteName != "" && res.Manifest.Suite != *suiteName {
@@ -795,7 +809,7 @@ usage:
   gauntlet validate [suite] [--config PATH] [--deep] [--offline]
   gauntlet run <suite> [flags]
   gauntlet report [run-id] [--json|--html]
-  gauntlet results [--suite NAME] [--limit N]
+  gauntlet results [--suite NAME] [--limit N] [run-id ...]
   gauntlet dashboard [--addr HOST:PORT] [--suite NAME] [--limit N]
   gauntlet trace [run-id]
   gauntlet baseline set <run-id>

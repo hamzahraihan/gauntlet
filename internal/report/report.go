@@ -395,7 +395,7 @@ var htmlResults = template.Must(template.New("results").Parse(`<!doctype html>
 <body>
 <main>
 <h1>Gauntlet results</h1>
-<p class="muted">{{len .}} run(s), newest first.</p>
+<p class="muted">{{len .}} run(s).</p>
 {{if .}}<nav><ul>
 {{range .}}<li><a href="#{{.ID}}">{{.ID}}</a> <span class="muted">{{.Suite}} · {{.Status}}</span></li>
 {{end}}</ul></nav>{{end}}

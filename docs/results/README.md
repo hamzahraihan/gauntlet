@@ -13,6 +13,18 @@ manifest and the Markdown report:
 | `20261205T093852-916da9` | fixtures | deepseek-flash, flint | 3 | 12 passed |
 | `20261205T110017-a01b2b` | public | deepseek-100m | 3 | 3 passed, 6 timeout |
 
+`index.html` renders both runs as one static page, using the same renderer
+as `gauntlet results`. It comes from the local SQLite store (the rows these
+snapshots were copied from), so regenerate it after recording runs:
+
+```sh
+go build -o gauntlet ./cmd/gauntlet
+./gauntlet results 20261205T110017-a01b2b 20261205T093852-916da9 > docs/results/index.html
+```
+
+Explicit run ids are stitched in the order given; with no ids, `gauntlet
+results` falls back to the newest runs in the store.
+
 Trials, agent logs and checkouts are deliberately not committed: they are large
 and live under `.gauntlet/`, which git ignores. The manifests are self-describing
 — the profile commands recorded in them are the ones that actually ran, even

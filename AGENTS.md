@@ -100,7 +100,7 @@ gauntlet init                              # scaffold suites/, gauntlet.yaml, .g
 gauntlet validate [--deep]                 # check task specs; --deep rejects give-away tasks
 gauntlet run <suite> --profiles a,b --trials 3 [--parallel 2] [--require-sandbox] [--offline] [--sandbox-net off|on|install|proxy] [--sandbox-memory 48GiB]
 gauntlet report [run-id] [--json|--html]  # table (or JSON/HTML): pass rate (N, interval), cost, time, violations
-gauntlet results [--suite NAME] [--limit N]  # one HTML page stitched from recorded runs
+gauntlet results [--suite NAME] [--limit N] [run-id ...]  # one HTML page stitched from recorded runs
 gauntlet dashboard [--addr HOST:PORT] [--suite NAME] [--limit N]  # serve the runs as web pages
 gauntlet baseline set <run-id>             # one baseline per suite
 gauntlet compare <run-id> [--baseline <run-id>]  # 0 clean, 1 regression, 2 invalid/insufficient input
