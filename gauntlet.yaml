@@ -16,6 +16,10 @@ defaults:
 #
 # Free-tier quota is per provider and can vanish without notice. Swap a model
 # here when its allowance runs out; a profile is just a command template.
+# Observed on the public suite: deepseek-100m repeatedly hits whole-trial
+# timeouts at the 8m cap (Dec 5 and Dec 10), and iceman swung 9/9 (morning)
+# to 1/3 per cell (afternoon) — same code, free-tier throughput variance.
+# Read public cells as provider weather, not model quality.
 profiles:
   - name: deepseek-100m
     agent: opencode
