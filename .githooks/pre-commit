@@ -1,0 +1,28 @@
+#!/bin/sh
+# Fast local guardrail: gofmt + vet on staged Go files only.
+# Full tests stay in CI (slow on this HDD). Enable per clone:
+#   git config core.hooksPath .githooks
+set -eu
+
+files=$(git diff --cached --name-only --diff-filter=ACM -- '*.go')
+[ -z "$files" ] && exit 0
+
+unformatted=$(printf '%s\n' "$files" | xargs gofmt -l)
+if [ -n "$unformatted" ]; then
+  echo "pre-commit: these staged files need gofmt:" >&2
+  printf '%s\n' "$unformatted" >&2
+  echo "pre-commit: run gofmt -w on them, then re-stage." >&2
+  exit 1
+fi
+
+# Vet only the packages touched by staged files.
+pkgs=""
+for d in $(printf '%s\n' "$files" | sed 's|/[^/]*$||' | sort -u); do
+  if [ "$d" = "." ]; then
+    pkgs="$pkgs ./..."
+  else
+    pkgs="$pkgs ./$d/..."
+  fi
+done
+# Word splitting of $pkgs is intended.
+go vet $pkgs

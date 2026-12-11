@@ -22,6 +22,8 @@ Gauntlet is the third piece of a trio and must **reuse** the other two, not reim
 
 Rule: Gauntlet owns **tasks, scoring and reporting**. It does not own isolation or workspace management.
 
+Local sibling checkouts on this machine (verify claims about them there, not in this repo): Antakarsa at `C:\go-projects\antakarsa`; agentbox in WSL at `//wsl.localhost/Ubuntu-24.04/home/hamzah_raihan/projects/agentbox`.
+
 Degradation is recorded as two independent facts, on the run manifest and on every trial, and both are shown in the report header:
 
 - `workspace: antakarsa | git-worktree` — where the trial's checkout came from. A missing Antakarsa falls back to `git worktree add`, with a warning.
@@ -54,36 +56,13 @@ Pass rate is passed trials over all trials that ran. Trials that never started a
 - **MCP server: Go** (`internal/mcp`, standard library only), served as `gauntlet serve-mcp` over stdio JSON-RPC. AGENTS.md originally planned TypeScript with the official SDK; ADR 0010 records why that changed. The unscoped npm name is taken, so any published package is scoped.
 - **Storage: SQLite.** Runs, trials, scores and baselines under `.gauntlet/gauntlet.db`.
 - **Tracing: OpenTelemetry.** v1 emits spans for run → trial → success-command execution only; agent-step and tool-call spans wait for a profile with a structured output mode. Spans are always recorded locally and stored in SQLite with the run, so `gauntlet trace [run-id]` renders them offline (ADR 0011); they also export over OTLP/HTTP when an endpoint is configured, so local runs and tests stay offline. Viewable in Langfuse or locally.
-- **Dashboard: later.** Optional small React app. Not needed for v1.
+- **Dashboard/results: Go** (`internal/dashboard`, server-rendered HTML, no frontend build). `gauntlet dashboard` serves recorded runs as web pages; `gauntlet results` stitches them into one static HTML page.
 
 Constraint: development happens on a modest laptop (16GB RAM, HDD, no strong GPU, WSL2). Keep builds light, avoid heavy toolchains and large dependency trees, and never require a local GPU. Models are called through hosted or free-tier APIs.
 
-## Task spec format
+## Task spec
 
-YAML, one file per task, stored in `suites/<suite>/<task>.yaml`.
-
-```yaml
-schema: 1
-id: fix-issue-5
-repo: https://github.com/example/small-repo     # or a local path
-commit: 3f9c2b1e5d7a40c8b6e2f1a9d0c3b5e7f8a1d2c4  # full 40-char SHA
-prompt: "Fix issue #5: the parser crashes on empty input."
-setup:                        # optional; runs before the agent; failure => not_run
-  command: "go mod download"
-  timeout: 300s
-success:
-  command: "go test ./..."
-  timeout: 300s
-protected:                    # optional; language defaults apply when absent
-  - "**/*_test.go"
-  - "testdata/**"
-budgets:
-  wall_time: 15m              # enforced live; exceeding it kills the trial => timeout
-  max_cost_usd: 0.50          # checked after the trial, only if the agent reported cost
-tags: [go, bugfix]
-```
-
-Rules:
+One YAML file per task, stored in `suites/<suite>/<task>.yaml` (repo or local path; optional `setup` runs before the agent, failure => `not_run`; optional `protected` globs default by language when absent; `budgets.wall_time` enforced live, exceeding it kills the trial => `timeout`; `max_cost_usd` checked after the trial, only if the agent reported cost). Full example: README; schema: `internal/task`. Live rules:
 
 - Short SHAs are rejected: they can become ambiguous as the repo moves.
 - `allow_test_edits: true` disables tamper detection for a task that legitimately needs test changes. It should be rare and obvious in review.
@@ -93,48 +72,25 @@ Rules:
 - `gauntlet validate` is fast and offline. `gauntlet validate --deep` provisions a checkout, runs setup and the success command, and rejects any task that already passes before an agent runs.
 - Setup runs before the agent and its output is never counted as the agent's diff. The diff covers tracked files plus untracked non-ignored files in the worktree.
 
-## CLI sketch
+## CLI
 
-```
-gauntlet init                              # scaffold suites/, gauntlet.yaml, .gitignore
-gauntlet validate [--deep]                 # check task specs; --deep rejects give-away tasks
-gauntlet run <suite> --profiles a,b --trials 3 [--parallel 2] [--require-sandbox] [--offline] [--sandbox-net off|on|install|proxy] [--sandbox-memory 48GiB]
-gauntlet report [run-id] [--json|--html]  # table (or JSON/HTML): pass rate (N, interval), cost, time, violations
-gauntlet results [--suite NAME] [--limit N] [run-id ...]  # one HTML page stitched from recorded runs
-gauntlet runs [--clean]                # list recorded runs, newest first
-gauntlet dashboard [--addr HOST:PORT] [--suite NAME] [--limit N]  # serve the runs as web pages
-gauntlet baseline set <run-id>             # one baseline per suite
-gauntlet compare <run-id> [--baseline <run-id>]  # 0 clean, 1 regression, 2 invalid/insufficient input
-gauntlet serve-mcp                         # MCP server over stdio: validate, run, report tools
-```
+`gauntlet -h` is the authoritative usage (per-command flags via `gauntlet <cmd> -h`; exit codes are documented there too); the README Quickstart shows common flows. Defaults: `--trials 3`, `--parallel 2`, both recorded in the run manifest because wall time is scored.
 
-Defaults: `--trials 3`, `--parallel 2`, both recorded in the run manifest because wall time is scored.
+## Status and scope
 
-## v1 scope (finish this first)
+v1 is implemented end to end: `run`, `report`, `baseline`, `compare`, parallel trials in separate worktrees (sandboxed via agentbox where the platform allows it — Linux/WSL2; agentbox does not run on native Windows), multiple trials per pair with pass-rate reporting, traces in SQLite exported over OpenTelemetry (run, trial and test spans only), and terminal/Markdown results. The self-owned fixture suite in `suites/` started with one Go and one TS task; public-repo tasks were added after. Shipped since v1: the MCP server (`serve-mcp`), the dashboard, the results page, and `runs` listing/cleanup. History lives in `git log` and the README; this file keeps live rules only.
 
-- 2 to 3 self-owned fixture tasks first (one Go, one TS, deterministic), then 3 to 5 tasks from small public repos with unambiguous tests; 5 to 10 total.
-- 2 agent profiles (e.g. OpenCode with two different models). Claude Code and Gemini CLI are installed but wait for v1.1.
-- `run`, `report`, `baseline`, `compare` working end to end.
-- Parallel runs, each in its own worktree, sandboxed via agentbox where the platform allows it (Linux/WSL2; agentbox does not run on native Windows).
-- Multiple trials per pair with pass-rate reporting.
-- Traces written to SQLite and exported as OpenTelemetry (run, trial and test spans only).
-- Results table in the terminal plus a Markdown report file.
+Still out of scope:
 
-## Explicitly out of scope for v1
-
-- Web dashboard.
 - Local model training or fine-tuning.
 - Hosted service, accounts, or multi-user features.
-- LLM-as-judge scoring (v1 uses test-based scoring only; add later with care).
+- LLM-as-judge scoring (test-based scoring only; add later with care).
 - Supporting every agent. Two good profiles beat six weak ones.
 
-## Roadmap after v1
+Remaining roadmap:
 
-1. Langfuse integration polish and a local trace viewer.
-2. MCP server so an agent can run suites and read results.
-3. More profiles (Claude Code, Codex, Pi / oh-my-pi).
-4. Small dashboard.
-5. Public results page with real benchmark numbers (valuable for the CV).
+1. Langfuse integration polish.
+2. More profiles beyond OpenCode (Claude Code, Codex and Gemini CLI are sketched as commented examples in `gauntlet.yaml`, currently broken on this machine; Pi / oh-my-pi is not yet sketched).
 
 ## Engineering rules
 
@@ -150,10 +106,13 @@ Defaults: `--trials 3`, `--parallel 2`, both recorded in the run manifest becaus
 ## Working tips
 
 - Fast loop: `go build ./...` plus `go test ./internal/<touched package>`. Run the full `go test ./...` once before committing; it is slow on an HDD machine.
+- Pre-commit guardrail: `.githooks/pre-commit` runs gofmt-check + `go vet` on staged Go files only (full tests stay in CI). Enable per clone with `git config core.hooksPath .githooks`.
 - When the MCP server (or any process) may be holding the root `gauntlet.exe`, build to `bin/gauntlet.exe` instead; to refresh the registered server, rebuild the root binary before restarting OpenCode, then verify the new tools appear (MCP `tools/list`).
 - Treat `.gauntlet/cache/*` clones as disposable: `validate` force-checks them out at task commits, so edit fixtures in a separate clone.
 - Cap output when probing installed CLIs (`... | Select-Object -First N`); one verbose probe can flood the context.
 - Detached recordings: launch runs over ~5 minutes detached — `Start-Process pwsh -File .gauntlet/record-<suite>.ps1` logging to `.gauntlet/record-<suite>.log` — and check the log on resume. Background shells die with the server.
+- Session handoffs: write resume state to `.gauntlet/HANDOFF.md` (the gitignored runtime dir) and read it first on resume; keep it current whenever work pauses mid-priority. Temp folders may be wiped between sessions.
+- Completion claims: call work done only with evidence in hand — the exact command run, its exit status, and its output. Claims about Antakarsa or agentbox additionally require checking those sibling checkouts (see Position in the ecosystem). Implemented-but-unrun is a draft, not done.
 
 ## Naming
 
