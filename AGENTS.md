@@ -55,7 +55,7 @@ Pass rate is passed trials over all trials that ran. Trials that never started a
 - **Agent invocation: declarative.** A profile is a command template in `gauntlet.yaml`; Go spawns it one-shot and waits for exit. TypeScript stays off the critical path.
 - **MCP server: Go** (`internal/mcp`, standard library only), served as `gauntlet serve-mcp` over stdio JSON-RPC. AGENTS.md originally planned TypeScript with the official SDK; ADR 0010 records why that changed. The unscoped npm name is taken, so any published package is scoped.
 - **Storage: SQLite.** Runs, trials, scores and baselines under `.gauntlet/gauntlet.db`.
-- **Tracing: OpenTelemetry.** v1 emits spans for run → trial → success-command execution only; agent-step and tool-call spans wait for a profile with a structured output mode. Spans are always recorded locally and stored in SQLite with the run, so `gauntlet trace [run-id]` renders them offline (ADR 0011); they also export over OTLP/HTTP when an endpoint is configured, so local runs and tests stay offline. Viewable in Langfuse or locally.
+- **Tracing: OpenTelemetry.** v1 emits spans for run → trial → success-command execution only; agent-step and tool-call spans wait for a profile with a structured output mode. Spans are always recorded locally and stored in SQLite with the run, so `gauntlet trace [run-id]` renders them offline (ADR 0011); they also export over OTLP/HTTP when an endpoint is configured, so local runs and tests stay offline. Viewable in Langfuse or locally. Langfuse attribute map: ADR 0013.
 - **Dashboard/results: Go** (`internal/dashboard`, server-rendered HTML, no frontend build). `gauntlet dashboard` serves recorded runs as web pages; `gauntlet results` stitches them into one static HTML page.
 
 Constraint: development happens on a modest laptop (16GB RAM, HDD, no strong GPU, WSL2). Keep builds light, avoid heavy toolchains and large dependency trees, and never require a local GPU. Models are called through hosted or free-tier APIs.
@@ -99,6 +99,7 @@ Remaining roadmap:
 - Never run untrusted agent output outside a worktree. Degraded modes (`workspace: git-worktree`, `sandbox: none`) are recorded facts, visible in every report, and hard-fail under `--require-sandbox`.
 - Unknown cost or tokens are `null` and display as `n/a`, never `0`, and are excluded from averages.
 - Safety violations are data: recorded per trial and shown beside the pass rate, failing the trial only under `--strict`, because agentbox's denial feed is incomplete.
+- Trial reasons and raw errors are untrusted text wherever they land (spans, reports): they embed absolute log paths and error strings, so summarize or redact before export and test that the leak is absent.
 - Handle flakiness honestly: report trial counts and intervals, never hide failed, timed-out or `not_run` results.
 - Prefer boring, explicit code over clever abstractions. Small packages, clear interfaces: `Task`, `Profile`, `Runner`, `Scorer`, `Store`, `Reporter`.
 - Document decisions in `docs/decisions/` as short ADRs; language lives in `GLOSSARY.md`.
@@ -113,6 +114,7 @@ Remaining roadmap:
 - Detached recordings: launch runs over ~5 minutes detached — `Start-Process pwsh -File .gauntlet/record-<suite>.ps1` logging to `.gauntlet/record-<suite>.log` — and check the log on resume. Background shells die with the server.
 - Session handoffs: write resume state to `.gauntlet/HANDOFF.md` (the gitignored runtime dir) and read it first on resume; keep it current whenever work pauses mid-priority. Temp folders may be wiped between sessions.
 - Completion claims: call work done only with evidence in hand — the exact command run, its exit status, and its output. Claims about Antakarsa or agentbox additionally require checking those sibling checkouts (see Position in the ecosystem). Implemented-but-unrun is a draft, not done.
+- No container runtime on this machine (docker/podman absent on Windows and WSL, checked 2026-12-11): live verification against self-hosted services needs a user-named target — surface that before the done-bar depends on it.
 
 ## Naming
 
