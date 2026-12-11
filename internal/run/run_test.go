@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -282,6 +283,80 @@ func TestExecuteAcceptsRelativePaths(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "runs", res.Manifest.ID, "run.json")); err != nil {
 		t.Errorf("run.json is not under the relative artifacts root: %v", err)
+	}
+}
+
+// OnTrial receives exactly the completed trials: one call per trial saved
+// by a worker, and none for not_run filler rows (there are none here).
+func TestExecuteCallsOnTrialForCompletedTrials(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	mustGitInit(t, repo)
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := model.Task{
+		Schema:    1,
+		ID:        "fix-it",
+		Repo:      repo,
+		Commit:    headCommit(t, repo),
+		Prompt:    "make it fixed",
+		Success:   model.Step{Command: "git grep -q fixed -- main.go", Timeout: 30 * time.Second},
+		Protected: []string{"**/*_test.go"},
+		Budgets:   model.Budgets{WallTime: 30 * time.Second},
+	}
+	s := &suite.Suite{Name: "smoke", Entries: []suite.Entry{{Task: task, SpecHash: "spec-hash"}}}
+	profile := model.Profile{
+		Name:    "fake",
+		Agent:   "test-binary",
+		Command: `"` + exe + `" -test.run=TestRunHelperAgent "{{prompt_file}}"`,
+		Env:     []string{"GAUNTLET_RUN_AGENT=1", "GAUNTLET_RUN_MODE=fix"},
+	}
+
+	st, err := store.Open(filepath.Join(root, "gauntlet.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	var mu sync.Mutex
+	var seen []model.Trial
+	res, err := Execute(context.Background(), Request{
+		Suite:         s,
+		Profiles:      []model.Profile{profile},
+		Trials:        2,
+		Parallel:      2,
+		Store:         st,
+		Workspace:     workspace.Git(),
+		Sandbox:       sandbox.None(),
+		ArtifactsRoot: filepath.Join(root, "runs"),
+		CacheDir:      filepath.Join(root, "cache"),
+		OnTrial: func(tr model.Trial) {
+			mu.Lock()
+			defer mu.Unlock()
+			seen = append(seen, tr)
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if len(res.Trials) != 2 {
+		t.Fatalf("trials = %d", len(res.Trials))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != len(res.Trials) {
+		t.Fatalf("OnTrial calls = %d, want %d (one per completed trial)", len(seen), len(res.Trials))
+	}
+	for _, tr := range seen {
+		if tr.Outcome == model.NotRun {
+			t.Errorf("OnTrial called for a not_run filler row: %+v", tr)
+		}
+		if tr.TaskID != "fix-it" || tr.Profile != "fake" || tr.Outcome != model.Passed {
+			t.Errorf("OnTrial trial = %+v", tr)
+		}
 	}
 }
 

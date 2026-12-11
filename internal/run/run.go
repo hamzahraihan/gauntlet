@@ -55,6 +55,11 @@ type Request struct {
 	ConfigHash     string
 	Version        string
 	Now            func() time.Time
+	// OnTrial, when set, is called once per completed trial after it is
+	// durably saved to the store. It may be called concurrently from worker
+	// goroutines, so it must be concurrency-safe and non-blocking. Nil means
+	// no-op. It is not called for not_run filler rows.
+	OnTrial func(model.Trial)
 }
 
 type job struct {
@@ -215,6 +220,9 @@ func Execute(ctx context.Context, req Request) (model.RunResult, error) {
 				saved[i] = true
 				byJob[i] = trial
 				mu.Unlock()
+				if req.OnTrial != nil {
+					req.OnTrial(*trial)
+				}
 			}
 		}()
 	}

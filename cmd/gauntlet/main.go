@@ -76,6 +76,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return cmdRuns(args[1:], stdout, stderr)
 	case "dashboard":
 		return cmdDashboard(args[1:], stdout, stderr)
+	case "tui":
+		return cmdTUI(args[1:], stdout, stderr)
 	case "trace":
 		return cmdTrace(args[1:], stdout, stderr)
 	case "baseline":
@@ -181,31 +183,9 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	}
 	defer st.Close()
 
-	ws := workspace.Git()
-	if a := workspace.Antakarsa(); a.Available(context.Background()) {
-		ws = a
-	} else {
-		fmt.Fprintln(stderr, "warning: antakarsa not found; workspace is git-worktree (degraded)")
-	}
-	sb := sandbox.None()
-	if a := sandbox.AgentboxWithLimits(netMode, memoryBytes); a.Available(context.Background()) {
-		sb = a
-	} else {
-		fmt.Fprintln(stderr, "warning: agentbox not available; sandbox is none (degraded)")
-	}
-	// A non-off mode is an explicit request for a confined network policy.
-	// Without agentbox the agent would run on the host network instead, so
-	// honouring the flag silently would record a restriction that never
-	// applied. Off (or unset) keeps the usual degraded Windows run working.
-	if netMode != "" && netMode != model.SandboxNetOff && sb.Kind() != model.SandboxAgentbox {
-		fmt.Fprintf(stderr, "run: --sandbox-net %s needs agentbox, but agentbox is not available (sandbox: none)\n", netMode)
-		return 2
-	}
-	// Same rule for a memory budget: agentbox is the only thing that can
-	// enforce it, and recording a budget on an unconfined run would be a
-	// promise nothing kept.
-	if memoryBytes > 0 && sb.Kind() != model.SandboxAgentbox {
-		fmt.Fprintf(stderr, "run: --sandbox-memory needs agentbox, but agentbox is not available (sandbox: none)\n")
+	ws, sb, err := pickProviders(stderr, netMode, memoryBytes)
+	if err != nil {
+		fmt.Fprintf(stderr, "run: %v\n", err)
 		return 2
 	}
 
@@ -272,6 +252,40 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// pickProviders selects the workspace and sandbox providers for a run:
+// Antakarsa with a Git worktree fallback, agentbox with no sandbox as the
+// fallback, each degradation warned about on w. A non-off network mode or a
+// memory budget without agentbox is an error, because the agent would run
+// unconfined while the run records a restriction that never applied.
+func pickProviders(w io.Writer, netMode model.SandboxNet, memoryBytes int64) (workspace.Provider, sandbox.Runner, error) {
+	ws := workspace.Git()
+	if a := workspace.Antakarsa(); a.Available(context.Background()) {
+		ws = a
+	} else {
+		fmt.Fprintln(w, "warning: antakarsa not found; workspace is git-worktree (degraded)")
+	}
+	sb := sandbox.None()
+	if a := sandbox.AgentboxWithLimits(netMode, memoryBytes); a.Available(context.Background()) {
+		sb = a
+	} else {
+		fmt.Fprintln(w, "warning: agentbox not available; sandbox is none (degraded)")
+	}
+	// A non-off mode is an explicit request for a confined network policy.
+	// Without agentbox the agent would run on the host network instead, so
+	// honouring the flag silently would record a restriction that never
+	// applied. Off (or unset) keeps the usual degraded Windows run working.
+	if netMode != "" && netMode != model.SandboxNetOff && sb.Kind() != model.SandboxAgentbox {
+		return ws, sb, fmt.Errorf("--sandbox-net %s needs agentbox, but agentbox is not available (sandbox: none)", netMode)
+	}
+	// Same rule for a memory budget: agentbox is the only thing that can
+	// enforce it, and recording a budget on an unconfined run would be a
+	// promise nothing kept.
+	if memoryBytes > 0 && sb.Kind() != model.SandboxAgentbox {
+		return ws, sb, fmt.Errorf("--sandbox-memory needs agentbox, but agentbox is not available (sandbox: none)")
+	}
+	return ws, sb, nil
 }
 
 // reorderFlags moves flags and their values ahead of positional arguments, so
@@ -879,6 +893,7 @@ usage:
   gauntlet results [--suite NAME] [--limit N] [run-id ...]
   gauntlet runs [--clean]
   gauntlet dashboard [--addr HOST:PORT] [--suite NAME] [--limit N]
+  gauntlet tui [--config PATH]
   gauntlet trace [run-id]
   gauntlet baseline set <run-id>
   gauntlet compare <run-id> [--baseline <run-id>]
@@ -906,5 +921,6 @@ exit codes:
   trace: 0 ok, 2 unknown run or no recorded spans
   compare: 0 fully covered clean, 1 regression, 2 invalid/insufficient/uncovered
   validate: 0 valid, 1 problems found, 2 unreadable config or suites
+  tui: 0 ok, 1 runtime error, 2 invalid input
 `)
 }
