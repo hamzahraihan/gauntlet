@@ -150,7 +150,7 @@ Defaults: `--trials 3`, `--parallel 2`, both recorded in the run manifest becaus
 ## Working tips
 
 - Fast loop: `go build ./...` plus `go test ./internal/<touched package>`. Run the full `go test ./...` once before committing; it is slow on an HDD machine.
-- When the MCP server (or any process) may be holding the root `gauntlet.exe`, build to `bin/gauntlet.exe` instead and rebuild the root binary after restarting OpenCode. After restarting OpenCode, verify the new tools appear (MCP `tools/list`).
+- When the MCP server (or any process) may be holding the root `gauntlet.exe`, build to `bin/gauntlet.exe` instead; to refresh the registered server, rebuild the root binary before restarting OpenCode, then verify the new tools appear (MCP `tools/list`).
 - Treat `.gauntlet/cache/*` clones as disposable: `validate` force-checks them out at task commits, so edit fixtures in a separate clone.
 - Cap output when probing installed CLIs (`... | Select-Object -First N`); one verbose probe can flood the context.
 - Detached recordings: launch runs over ~5 minutes detached — `Start-Process pwsh -File .gauntlet/record-<suite>.ps1` logging to `.gauntlet/record-<suite>.log` — and check the log on resume. Background shells die with the server.
