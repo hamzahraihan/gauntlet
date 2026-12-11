@@ -46,6 +46,14 @@ delivered into the checkout from an environment variable or a host file.
 Restored before the final snapshot; only its path is ever recorded.
 _Avoid_: Env var, credential blob, key file
 
+## Traces
+
+**Trace**:
+How one run unfolded in time — the run itself, each trial within it, and
+each trial's success-command execution. A trace is the story of the run;
+the score is the evidence for what it proved.
+_Avoid_: Log, session
+
 ## Outcome
 
 **Trial outcome**:

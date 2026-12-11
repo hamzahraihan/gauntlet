@@ -15,6 +15,10 @@ import (
 	"github.com/hamzahraihan/gauntlet/internal/store"
 	"github.com/hamzahraihan/gauntlet/internal/suite"
 	"github.com/hamzahraihan/gauntlet/internal/workspace"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 // TestRunHelperAgent is the fake agent: when the profile starts this test
@@ -32,6 +36,15 @@ func TestRunHelperAgent(t *testing.T) {
 }
 
 func TestExecuteRunsSuitePersistsAndRenders(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(previous)
+		_ = provider.Shutdown(context.Background())
+	})
+
 	root := t.TempDir()
 	repo := filepath.Join(root, "repo")
 	mustGitInit(t, repo)
@@ -75,6 +88,7 @@ func TestExecuteRunsSuitePersistsAndRenders(t *testing.T) {
 		Sandbox:       sandbox.None(),
 		ArtifactsRoot: filepath.Join(root, "runs"),
 		CacheDir:      filepath.Join(root, "cache"),
+		Version:       "test-version",
 		Now:           func() time.Time { return fixed },
 	})
 	if err != nil {
@@ -97,6 +111,52 @@ func TestExecuteRunsSuitePersistsAndRenders(t *testing.T) {
 		if tr.Workspace != model.WorkspaceGitWorktree || tr.Sandbox != model.SandboxNone {
 			t.Errorf("facts = %s/%s", tr.Workspace, tr.Sandbox)
 		}
+	}
+
+	var rootSpan bool
+	trialSpans := 0
+	for _, span := range recorder.Ended() {
+		attrs := spanAttributes(span.Attributes())
+		switch span.Name() {
+		case "run":
+			rootSpan = true
+			langfuse := map[string]string{
+				"langfuse.trace.name":            "smoke run " + res.Manifest.ID,
+				"langfuse.trace.metadata.suite":  "smoke",
+				"langfuse.trace.metadata.run_id": res.Manifest.ID,
+				"langfuse.version":               "test-version",
+				"langfuse.observation.input":     `{"suite":"smoke","tasks":["fix-it"]}`,
+			}
+			for key, want := range langfuse {
+				if attrs[key] != want {
+					t.Errorf("run span %s = %q, want %q", key, attrs[key], want)
+				}
+			}
+			if _, ok := attrs["langfuse.trace.metadata.outcome"]; ok {
+				t.Error("run span carries a trial outcome")
+			}
+		case "trial":
+			trialSpans++
+			langfuse := map[string]string{
+				"langfuse.trace.metadata.suite":   "smoke",
+				"langfuse.trace.metadata.run_id":  res.Manifest.ID,
+				"langfuse.trace.metadata.task":    "fix-it",
+				"langfuse.trace.metadata.profile": "fake",
+				"langfuse.trace.metadata.outcome": "passed",
+				"langfuse.version":                "test-version",
+			}
+			for key, want := range langfuse {
+				if attrs[key] != want {
+					t.Errorf("trial span %s = %q, want %q", key, attrs[key], want)
+				}
+			}
+		}
+	}
+	if !rootSpan {
+		t.Error("no run span recorded")
+	}
+	if trialSpans != 2 {
+		t.Errorf("recorded %d trial spans, want 2", trialSpans)
 	}
 	if len(res.Cells) != 1 {
 		t.Fatalf("cells = %d", len(res.Cells))
@@ -247,6 +307,14 @@ func mustGitInit(t *testing.T, dir string) {
 	}
 	run("add", "-A")
 	run("-c", "user.name=gauntlet", "-c", "user.email=gauntlet@example.com", "commit", "-m", "init")
+}
+
+func spanAttributes(attrs []attribute.KeyValue) map[string]string {
+	out := make(map[string]string, len(attrs))
+	for _, kv := range attrs {
+		out[string(kv.Key)] = kv.Value.Emit()
+	}
+	return out
 }
 
 func headCommit(t *testing.T, repo string) string {

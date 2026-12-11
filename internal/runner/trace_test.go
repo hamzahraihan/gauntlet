@@ -39,10 +39,53 @@ func TestTrialEmitsRunAndSuccessSpans(t *testing.T) {
 			if attrs["gauntlet.task"] != trial.TaskID {
 				t.Errorf("trial task attr = %q", attrs["gauntlet.task"])
 			}
+			langfuse := map[string]string{
+				"langfuse.trace.metadata.suite":   "fixtures",
+				"langfuse.trace.metadata.run_id":  "run-1",
+				"langfuse.trace.metadata.task":    "fix-it",
+				"langfuse.trace.metadata.profile": "helper-fix",
+				"langfuse.trace.metadata.outcome": "passed",
+				"langfuse.version":                "test-version",
+				"langfuse.observation.level":      "DEFAULT",
+				"langfuse.observation.input":      `{"task":"fix-it","profile":"helper-fix"}`,
+			}
+			for key, want := range langfuse {
+				if attrs[key] != want {
+					t.Errorf("trial %s = %q, want %q", key, attrs[key], want)
+				}
+			}
+			for _, key := range []string{
+				"langfuse.observation.usage_details",
+				"langfuse.observation.cost_details",
+				"langfuse.observation.model.name",
+				"langfuse.observation.type",
+			} {
+				if _, ok := attrs[key]; ok {
+					t.Errorf("trial %s present; helper trial reports no usage or model", key)
+				}
+			}
 		case "success-command":
 			successSpan = true
-			if attrs := attributes(span.Attributes()); attrs["gauntlet.exit_code"] != "0" {
+			attrs := attributes(span.Attributes())
+			if attrs["gauntlet.exit_code"] != "0" {
 				t.Errorf("success exit attr = %q", attrs["gauntlet.exit_code"])
+			}
+			langfuse := map[string]string{
+				"langfuse.trace.metadata.suite":           "fixtures",
+				"langfuse.trace.metadata.run_id":          "run-1",
+				"langfuse.trace.metadata.task":            "fix-it",
+				"langfuse.trace.metadata.profile":         "helper-fix",
+				"langfuse.version":                        "test-version",
+				"langfuse.observation.metadata.exit_code": "0",
+				"langfuse.observation.metadata.timed_out": "false",
+			}
+			for key, want := range langfuse {
+				if attrs[key] != want {
+					t.Errorf("success %s = %q, want %q", key, attrs[key], want)
+				}
+			}
+			if _, ok := attrs["langfuse.trace.metadata.outcome"]; ok {
+				t.Error("success span carries trial outcome; it ends before the outcome is decided")
 			}
 		}
 	}

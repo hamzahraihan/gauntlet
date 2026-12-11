@@ -28,6 +28,7 @@ import (
 	"github.com/hamzahraihan/gauntlet/internal/source"
 	"github.com/hamzahraihan/gauntlet/internal/store"
 	"github.com/hamzahraihan/gauntlet/internal/suite"
+	"github.com/hamzahraihan/gauntlet/internal/trace"
 	"github.com/hamzahraihan/gauntlet/internal/workspace"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -121,6 +122,11 @@ func Execute(ctx context.Context, req Request) (model.RunResult, error) {
 	started := now()
 	runID := newRunID(started)
 	span.SetAttributes(attribute.String("gauntlet.run.id", runID))
+	taskIDs := make([]string, 0, len(req.Suite.Entries))
+	for _, e := range req.Suite.Entries {
+		taskIDs = append(taskIDs, e.Task.ID)
+	}
+	span.SetAttributes(trace.RunAttributes(trace.Meta{Suite: req.Suite.Name, RunID: runID, Version: req.Version}, taskIDs)...)
 	runDir := filepath.Join(req.ArtifactsRoot, runID)
 	if err := os.MkdirAll(filepath.Join(runDir, "trials"), 0o755); err != nil {
 		return result, err
@@ -169,7 +175,7 @@ func Execute(ctx context.Context, req Request) (model.RunResult, error) {
 				}
 				j := jobs[i]
 				attempted[i] = true
-				trial, checkout, err := runOne(runCtx, req, j, sources, runDir)
+				trial, checkout, err := runOne(runCtx, req, j, sources, runDir, runID)
 				if err != nil {
 					mu.Lock()
 					if firstErr == nil {
@@ -428,7 +434,7 @@ func (req Request) manifest(id string, started time.Time) model.RunManifest {
 	return m
 }
 
-func runOne(ctx context.Context, req Request, j job, sources map[string]string, runDir string) (*model.Trial, *workspace.Checkout, error) {
+func runOne(ctx context.Context, req Request, j job, sources map[string]string, runDir string, runID string) (*model.Trial, *workspace.Checkout, error) {
 	name := safe(j.entry.Task.ID) + "__" + safe(j.profile.Name) + "__" + fmt.Sprint(j.index)
 	var checkout workspace.Checkout
 	trial, err := runner.Trial(ctx, runner.Input{
@@ -439,6 +445,9 @@ func runOne(ctx context.Context, req Request, j job, sources map[string]string, 
 		LogDir:    filepath.Join(runDir, "trials", name),
 		Workspace: req.Workspace,
 		Sandbox:   req.Sandbox,
+		Suite:     req.Suite.Name,
+		RunID:     runID,
+		Version:   req.Version,
 		OnCheckout: func(c workspace.Checkout) {
 			checkout = c
 		},

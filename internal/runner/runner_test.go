@@ -128,6 +128,9 @@ func runTrialAt(t *testing.T, task model.Task, profile model.Profile, at func(st
 		Source:  task.Repo,
 		Dir:     filepath.Join(t.TempDir(), "trial"),
 		LogDir:  filepath.Join(t.TempDir(), "logs"),
+		Suite:   "fixtures",
+		RunID:   "run-1",
+		Version: "test-version",
 	}
 	if at != nil {
 		in.OnCheckout = func(c workspace.Checkout) { at(c.Path) }

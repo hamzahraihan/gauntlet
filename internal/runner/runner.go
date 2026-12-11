@@ -19,6 +19,7 @@ import (
 	"github.com/hamzahraihan/gauntlet/internal/profile"
 	"github.com/hamzahraihan/gauntlet/internal/sandbox"
 	"github.com/hamzahraihan/gauntlet/internal/scorer"
+	"github.com/hamzahraihan/gauntlet/internal/trace"
 	"github.com/hamzahraihan/gauntlet/internal/workspace"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -36,6 +37,12 @@ type Input struct {
 	LogDir    string // where prompt, step logs and the patch are written
 	Workspace workspace.Provider
 	Sandbox   sandbox.Runner
+	// Suite, RunID and Version (the Gauntlet service version) identify the
+	// enclosing run on this trial's spans. Empty values are omitted from
+	// span metadata.
+	Suite   string
+	RunID   string
+	Version string
 	// OnCheckout is called once the provider created the checkout. The caller
 	// owns removal: the trial result must be persisted first.
 	OnCheckout func(workspace.Checkout)
@@ -84,6 +91,7 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 		if t.Reason != "" {
 			span.SetAttributes(attribute.String("gauntlet.reason", t.Reason))
 		}
+		span.SetAttributes(trace.TrialAttributes(t, trace.Meta{Suite: in.Suite, RunID: in.RunID, Version: in.Version})...)
 		span.End()
 	}()
 
@@ -224,7 +232,7 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 	}
 
 	// 8. The success command is the verdict, also outside the sandbox.
-	successStep, successRes, err := runSuccess(ctx, in.Task.Success.Command, checkout.Path, in.Task.Success.Timeout, in.LogDir, t)
+	successStep, successRes, err := runSuccess(ctx, trace.Meta{Suite: in.Suite, RunID: in.RunID, Version: in.Version}, in.Task.Success.Command, checkout.Path, in.Task.Success.Timeout, in.LogDir, t)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +258,7 @@ func wallBudget(task model.Task, p model.Profile) time.Duration {
 	return budget
 }
 
-func runSuccess(ctx context.Context, command, dir string, timeout time.Duration, logDir string, t *model.Trial) (model.StepRun, proc.Result, error) {
+func runSuccess(ctx context.Context, meta trace.Meta, command, dir string, timeout time.Duration, logDir string, t *model.Trial) (model.StepRun, proc.Result, error) {
 	ctx, span := otel.Tracer("gauntlet/runner").Start(ctx, "success-command")
 	defer span.End()
 
@@ -259,6 +267,7 @@ func runSuccess(ctx context.Context, command, dir string, timeout time.Duration,
 		attribute.Int("gauntlet.exit_code", res.ExitCode),
 		attribute.Bool("gauntlet.timed_out", res.TimedOut),
 	)
+	span.SetAttributes(trace.SuccessAttributes(res.ExitCode, res.TimedOut, t.TaskID, t.Profile, meta)...)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())

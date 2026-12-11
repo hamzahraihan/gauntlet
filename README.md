@@ -176,6 +176,18 @@ Use an absolute path to the binary when `gauntlet` is not on `PATH`.
 
 Spans for run → trial → success-command are recorded locally on every run and stored in SQLite with the run, so `gauntlet trace [run-id]` renders a run's span tree offline (ADR 0011). They also export over OTLP/HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set. `OTEL_SDK_DISABLED=true` turns tracing off entirely. SQLite under `.gauntlet/` remains the score store.
 
+### Sending traces to Langfuse
+
+Gauntlet's spans carry `langfuse.*` attributes alongside the `gauntlet.*` ones (ADR 0013), so an exported run appears in Langfuse as one trace named `<suite> run <run-id>`, with suite and run id filterable on every span, task and profile on trial and success-command spans, outcome on trial spans, and failed trials marked at error level. Only summaries are exported — names, outcomes, counts, and token/cost totals when the agent reported them; never prompt text, diff text or command strings, and host paths in trial reasons are redacted. Point the standard OTLP environment variables at your Langfuse instance (`OTEL_EXPORTER_OTLP_ENDPOINT` is a base URL — the SDK appends `/v1/traces`; use the full `/api/public/otel/v1/traces` path with `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`):
+
+```sh
+export OTEL_EXPORTER_OTLP_ENDPOINT=https://cloud.langfuse.com/api/public/otel
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic <base64 of pk-lf-...:sk-lf-...>,x-langfuse-ingestion-version=4"
+gauntlet run <suite> ...
+```
+
+For a self-hosted instance, use its base URL instead (for example `http://localhost:3000/api/public/otel`). The `x-langfuse-ingestion-version=4` header opts into real-time ingestion instead of Langfuse's delayed batch path. If your instance's OTEL documentation shows a different authorization form (for example `Authorization: Bearer <sk-lf-...>` with a `langfuse-project-id` header), use that — Gauntlet only forwards the headers.
+
 ## Development
 
 ```sh
