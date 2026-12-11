@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -36,23 +35,38 @@ func reportText(res gauntletmodel.RunResult) string {
 // fails to load individually is skipped rather than failing the whole list:
 // one corrupt run directory should not hide the rest.
 func (m model) loadRunsCmd() tea.Cmd {
-	data, limit := m.data, m.runLimit
+	data, limit, ctx := m.data, m.runLimit, m.context()
 	return func() tea.Msg {
-		ctx := context.Background()
 		ids, err := data.List(ctx)
 		if err != nil {
 			return runsLoadedMsg{err: err}
 		}
 		var rows []runRow
+		skipped := 0
 		for i := len(ids) - 1; i >= 0 && len(rows) < limit; i-- {
 			res, err := data.Load(ctx, ids[i])
 			if err != nil {
+				skipped++
 				continue
 			}
 			rows = append(rows, summarizeRun(res))
 		}
-		return runsLoadedMsg{rows: rows}
+		return runsLoadedMsg{rows: rows, total: len(ids), skipped: skipped}
 	}
+}
+
+// runsListNotice explains any gap between runs recorded and runs shown, so
+// the limit and unreadable runs are visible instead of silent.
+func runsListNotice(shown, total, skipped int) string {
+	switch {
+	case skipped > 0 && total > shown:
+		return sanitizeLine(fmt.Sprintf("showing %d of %d runs; %d unreadable", shown, total, skipped))
+	case skipped > 0:
+		return sanitizeLine(fmt.Sprintf("%d run(s) unreadable and skipped", skipped))
+	case total > shown:
+		return sanitizeLine(fmt.Sprintf("showing %d of %d runs", shown, total))
+	}
+	return ""
 }
 
 // summarizeRun folds a loaded run into its list row, summing passed/ran over
@@ -79,7 +93,7 @@ func (m model) loadRunCmd(runID string) tea.Cmd {
 		if data == nil {
 			return runLoadedMsg{err: errors.New("no data source")}
 		}
-		res, err := data.Load(context.Background(), runID)
+		res, err := data.Load(m.context(), runID)
 		return runLoadedMsg{res: res, err: err}
 	}
 }
@@ -92,7 +106,7 @@ func (m model) loadTraceCmd(runID string) tea.Cmd {
 		if data == nil {
 			return traceLoadedMsg{text: "no data source\n", gen: gen, runID: runID}
 		}
-		spans, err := data.LoadSpans(context.Background(), runID)
+		spans, err := data.LoadSpans(m.context(), runID)
 		if err != nil {
 			return traceLoadedMsg{text: fmt.Sprintf("trace unavailable: %v\n", err), gen: gen, runID: runID}
 		}
@@ -115,7 +129,7 @@ func (m model) loadCompareCmd() tea.Cmd {
 		if data == nil {
 			return compareLoadedMsg{text: "no data source\n", gen: gen, runID: runID}
 		}
-		ctx := context.Background()
+		ctx := m.context()
 		suite := current.Manifest.Suite
 		base, err := data.Baseline(ctx, suite)
 		switch {
@@ -141,6 +155,15 @@ func (m model) loadCompareCmd() tea.Cmd {
 	}
 }
 
+// loadTrialDetailCmd builds one trial's detail text in a command goroutine:
+// the log/patch reads are bounded tail reads (see readTail), and the result
+// is generation-guarded in Update like the trace/compare loads.
+func (m model) loadTrialDetailCmd(trial gauntletmodel.Trial, gen int) tea.Cmd {
+	return func() tea.Msg {
+		return trialDetailLoadedMsg{text: trialDetailText(trial), gen: gen}
+	}
+}
+
 // setBaselineCmd freezes the given cells as the suite's baseline and reports
 // the outcome as a notice.
 func (m model) setBaselineCmd(suite, runID string, cells []gauntletmodel.CellScore) tea.Cmd {
@@ -149,7 +172,7 @@ func (m model) setBaselineCmd(suite, runID string, cells []gauntletmodel.CellSco
 		if data == nil {
 			return noticeMsg{text: "no data source"}
 		}
-		if err := data.SetBaseline(context.Background(), suite, runID, cells, time.Now()); err != nil {
+		if err := data.SetBaseline(m.context(), suite, runID, cells, time.Now()); err != nil {
 			return noticeMsg{text: sanitizeLine(fmt.Sprintf("baseline: %v", err))}
 		}
 		return noticeMsg{text: fmt.Sprintf("baseline set for suite %q (%s)", suite, runID)}

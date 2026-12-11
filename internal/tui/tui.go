@@ -9,9 +9,8 @@
 // Layout of the package mirrors the screen state machine: tui.go holds the
 // model and Update routing, view.go renders, launch.go holds the launch-form
 // state machine, and load.go holds the asynchronous loading commands. All IO
-// happens in commands (goroutines owned by Bubble Tea) except the trial
-// detail screen's local log read, which is synchronous by design: it reads
-// small local files while entering the screen.
+// happens in commands (goroutines owned by Bubble Tea), including the trial
+// detail screen's log reads, which are bounded to the file tail.
 package tui
 
 import (
@@ -88,6 +87,10 @@ type Options struct {
 	DefaultTrials   int // 0 means 3
 	DefaultParallel int // 0 means 2
 	RunLimit        int // 0 means 20
+	// Ctx bounds every load/launch operation the TUI starts. Run derives a
+	// cancellable context when nil and cancels it as the program exits, so
+	// quitting drops in-flight loads instead of abandoning them.
+	Ctx context.Context
 }
 
 // screen identifies which view the model is showing.
@@ -119,8 +122,15 @@ type runRow struct {
 // and fields are part of the package's internal contract with its tests.
 
 type runsLoadedMsg struct {
-	rows []runRow
-	err  error
+	rows    []runRow
+	total   int // runs recorded, before the limit
+	skipped int // runs that failed to load individually
+	err     error
+}
+
+type trialDetailLoadedMsg struct {
+	text string
+	gen  int
 }
 
 type runLoadedMsg struct {
@@ -161,6 +171,7 @@ type model struct {
 	launcher Launcher
 	suites   []SuiteInfo
 	profiles []ProfileInfo
+	ctx      context.Context
 
 	runLimit int
 
@@ -198,6 +209,7 @@ type model struct {
 	// only while its generation is still current for the run on screen.
 	traceGen   int
 	compareGen int
+	trialGen   int
 
 	// Launch-form state (screenLaunch).
 	suiteIdx         int
@@ -235,12 +247,17 @@ func New(opts Options) tea.Model {
 	if runLimit <= 0 {
 		runLimit = 20
 	}
+	ctx := opts.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	m := model{
 		data:     opts.Data,
 		launcher: opts.Launcher,
 		suites:   opts.Suites,
 		profiles: opts.Profiles,
+		ctx:      ctx,
 		runLimit: runLimit,
 
 		width:  80,
@@ -265,10 +282,25 @@ func New(opts Options) tea.Model {
 	return m
 }
 
+// context returns the model's operation context, guarding zero-value models.
+func (m model) context() context.Context {
+	if m.ctx != nil {
+		return m.ctx
+	}
+	return context.Background()
+}
+
 // Run runs the TUI as a full-screen Bubble Tea program and returns the
-// program's error, if any.
+// program's error, if any. The program context is cancelled when Run
+// returns, so quitting (or an external cancel via Options.Ctx) aborts
+// in-flight loads rather than leaving them running against a dead screen.
 func Run(opts Options) error {
-	_, err := tea.NewProgram(New(opts)).Run()
+	if opts.Ctx == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		opts.Ctx = ctx
+	}
+	_, err := tea.NewProgram(New(opts), tea.WithContext(opts.Ctx)).Run()
 	return err
 }
 
@@ -319,6 +351,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.rows = msg.rows
 		m.runsLoaded = true
+		m.notice = runsListNotice(len(msg.rows), msg.total, msg.skipped)
 		items := make([]list.Item, 0, len(msg.rows))
 		for _, r := range msg.rows {
 			items = append(items, runItem{row: r})
@@ -328,6 +361,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case runLoadedMsg:
 		return m.handleRunLoaded(msg)
+
+	case trialDetailLoadedMsg:
+		if msg.gen != m.trialGen || m.screen != screenTrial {
+			return m, nil
+		}
+		m.setViewportContent(msg.text)
+		return m, nil
 
 	case traceLoadedMsg:
 		// Drop stale results: a newer request superseded this one, the
@@ -559,10 +599,9 @@ func (m model) updateTrialsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		m.currentTrial = item.trial
 		m.screen = screenTrial
-		// The one synchronous read in the TUI: local log files, read while
-		// entering the screen (see package doc).
-		m.setViewportContent(trialDetailText(item.trial))
-		return m, tea.RequestWindowSize
+		m.trialGen++
+		m.setViewportContent("loading…\n")
+		return m, m.loadTrialDetailCmd(item.trial, m.trialGen)
 	case keyIs(msg, "esc"):
 		m.toRunScreen()
 		return m, tea.RequestWindowSize

@@ -280,10 +280,15 @@ func TestTrialDetailShowsLogAndPatchAndNA(t *testing.T) {
 		t.Fatalf("trials view missing outcome/task:\n%s", v)
 	}
 
-	m, _ = send(m, keyOf("enter"))
+	m, cmd = send(m, keyOf("enter"))
 	if m.screen != screenTrial {
 		t.Fatalf("screen = %v, want screenTrial", m.screen)
 	}
+	detailMsg := execCmd(t, cmd)
+	if _, ok := detailMsg.(trialDetailLoadedMsg); !ok {
+		t.Fatalf("trial enter cmd yielded %T, want trialDetailLoadedMsg", detailMsg)
+	}
+	m, _ = send(m, detailMsg)
 	v := viewOf(m)
 	if !strings.Contains(v, "agent") || !strings.Contains(v, "agent log line hello") {
 		t.Fatalf("trial detail missing agent log:\n%s", v)
@@ -688,6 +693,68 @@ func TestLaunchEscRefreshesRunsWhenNeeded(t *testing.T) {
 	msg := execCmd(t, cmd)
 	if _, ok := msg.(runsLoadedMsg); !ok {
 		t.Fatalf("esc from launcher yielded %T, want runsLoadedMsg (refresh)", msg)
+	}
+}
+
+func TestTrialDetailLoadsAsyncAndStaleDropped(t *testing.T) {
+	m, _, _, _ := loadedRunsModel(t)
+	m = openRun1(t, m)
+	m, _ = send(m, keyOf("t"))
+
+	// Enter loads asynchronously: the screen shows a placeholder until the
+	// loaded message arrives.
+	m, cmd := send(m, keyOf("enter"))
+	if m.screen != screenTrial {
+		t.Fatalf("screen = %v, want screenTrial", m.screen)
+	}
+	if v := viewOf(m); !strings.Contains(v, "loading") || strings.Contains(v, "agent log line hello") {
+		t.Fatalf("trial screen should show a loading placeholder first:\n%s", v)
+	}
+	msg := execCmd(t, cmd)
+
+	// Navigating away before the result lands drops it.
+	m, _ = send(m, keyOf("esc"))
+	m, _ = send(m, msg)
+	if m.screen != screenTrials {
+		t.Fatalf("stale trial detail landed: screen = %v, want screenTrials", m.screen)
+	}
+
+	// Re-entering loads the detail normally.
+	m, cmd = send(m, keyOf("enter"))
+	m, _ = send(m, execCmd(t, cmd))
+	if v := viewOf(m); !strings.Contains(v, "agent log line hello") {
+		t.Fatalf("trial detail missing log after load:\n%s", v)
+	}
+}
+
+func TestRunsListNoticeReportsSkippedAndTruncated(t *testing.T) {
+	data := newFakeData()
+	data.add(cannedRun("run-1", "suite-a", nil))
+	data.add(cannedRun("run-bad", "suite-a", nil))
+	delete(data.runs, "run-bad") // order keeps the ID; Load now fails
+	data.add(cannedRun("run-2", "suite-a", nil))
+	opts := testOptions(data, &fakeLauncher{data: data})
+	opts.RunLimit = 2
+	m := newModel(t, opts)
+	m, _ = send(m, execCmd(t, m.Init()))
+
+	if len(m.rows) != 2 {
+		t.Fatalf("rows = %d, want 2 loaded runs", len(m.rows))
+	}
+	if want := "showing 2 of 3 runs; 1 unreadable"; m.notice != want {
+		t.Fatalf("notice = %q, want %q", m.notice, want)
+	}
+	if v := viewOf(m); !strings.Contains(v, "1 unreadable") {
+		t.Fatalf("runs view missing truncation notice:\n%s", v)
+	}
+}
+
+func TestOptionsContextPropagatesToModel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := newModel(t, Options{Ctx: ctx})
+	if m.context() != ctx {
+		t.Fatal("model context is not the Options.Ctx")
 	}
 }
 

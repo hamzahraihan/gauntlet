@@ -286,7 +286,7 @@ func (m model) startLaunch() (tea.Model, tea.Cmd) {
 	}
 	total := len(tasks) * len(profiles) * m.trials
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(m.context())
 	events := make(chan tea.Msg, total+1)
 	launcher := m.launcher
 	go func() {

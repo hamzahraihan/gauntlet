@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -412,16 +413,32 @@ func formatTokensPtr(p *int) string {
 
 const maxTailBytes = 32768
 
-// readTail reads a file keeping only its last maxTailBytes, prefixed with
-// "[truncated]" when anything was cut. The content is untrusted agent
-// output, so it is sanitized before it reaches the screen.
+// readTail reads only the last maxTailBytes of a file (seeking straight
+// there, so a huge log costs a bounded read), prefixed with "[truncated]"
+// when anything was cut. The content is untrusted agent output, so it is
+// sanitized before it reaches the screen.
 func readTail(path string) (string, error) {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
-	if len(data) > maxTailBytes {
-		return "[truncated]\n" + sanitizeText(strings.ToValidUTF8(string(data[len(data)-maxTailBytes:]), "")), nil
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	truncated := info.Size() > maxTailBytes
+	if truncated {
+		if _, err := f.Seek(info.Size()-maxTailBytes, io.SeekStart); err != nil {
+			return "", err
+		}
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return "", err
+	}
+	if truncated {
+		return "[truncated]\n" + sanitizeText(strings.ToValidUTF8(string(data), "")), nil
 	}
 	return sanitizeText(string(data)), nil
 }
