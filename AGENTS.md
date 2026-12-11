@@ -4,13 +4,7 @@
 
 Gauntlet is an eval and observability harness for AI coding agents. It runs the same coding task across several agents or models, each in an isolated, sandboxed git worktree, then scores and compares the results.
 
-Tagline: *Run your agents through the gauntlet. Know which one actually works.*
-
-It answers three questions with data instead of gut feeling:
-
-1. Is this model or agent good enough for my kind of tasks?
-2. Did my prompt, skill or config change make results better or worse?
-3. Which agent solves my tasks most cheaply and safely?
+Tagline, the three questions it answers, and user-facing status: README (top). Domain terms: `GLOSSARY.md`. This file keeps live rules and contract facts only.
 
 ## Position in the ecosystem
 
@@ -29,25 +23,15 @@ Degradation is recorded as two independent facts, on the run manifest and on eve
 - `workspace: antakarsa | git-worktree` — where the trial's checkout came from. A missing Antakarsa falls back to `git worktree add`, with a warning.
 - `sandbox: agentbox | none` — whether the agent ran confined. A missing agentbox means `none`, with a loud warning on stderr.
 
-Never collapse these into one `unsandboxed` flag: a real worktree with no confinement and a bare checkout with no confinement are different risks. `--require-sandbox` turns either degradation into a hard failure, for CI and WSL2 runs.
+Never collapse these into one `unsandboxed` flag: a real worktree with no confinement and a bare checkout with no confinement are different risks. `--require-sandbox` turns either degradation into a hard failure, for CI and WSL2 runs. User-facing detail: README `## Degraded runs`; term definitions (`workspace:`, `sandbox:`, sandbox network/memory): `GLOSSARY.md`.
 
 ## Core concepts
 
-- **Task**: a repo and full 40-character starting commit, a prompt, an optional setup command, a success command (e.g. `go test ./...`), protected path globs, and budgets (time, tokens, cost).
-- **Agent**: the tool being evaluated (OpenCode, Claude Code), not a model and not a profile.
-- **Profile**: one non-interactive way of invoking one agent — CLI, model, flags, env — expressed as a single command template with `{{prompt_file}}` and `{{workdir}}`. The agent is done when the process exits.
-- **Run**: one `gauntlet run` invocation over a suite, a set of profiles and a trial count. Identified by a sortable run-id.
-- **Trial**: one attempt by one profile at one task, in its own fresh checkout of the starting commit. The unit that passes or fails, with outcome `passed`, `failed`, `timeout`, `budget_exceeded`, `tampered`, or `not_run`.
-- **Cell**: the aggregate of all trials of one profile on one task; its pass rate is what gets compared.
-- **Suite**: a named set of tasks, discovered from `suites/<suite>/*.yaml`.
-- **Score**: the recorded facts of a trial — outcome, wall time, tokens and cost where the agent reports them (nullable, never estimated), diff size, and safety violations.
-- **Baseline**: a stored run's cells; one baseline per suite.
-- **Regression**: a cell whose pass rate dropped by at least one trial at the
-  current run's trial count, against the baseline.
+Definitions live in `GLOSSARY.md` (Run, Trial, Cell, Suite, Task, Agent, Profile, Score, Baseline, Regression, Tampering, Pass rate, Insufficient trials) — use its vocabulary, including the `_Avoid_` synonyms. Live facts the glossary does not carry:
 
-Pass is not just exit 0: a trial passes when the success command exits successfully **and** no protected path changed relative to the starting commit. A protected-path change marks the trial `tampered`, and a tampered trial never passes.
-
-Pass rate is passed trials over all trials that ran. Trials that never started are `not_run`, excluded from the pass rate but never hidden from the report. Fewer than three trials on a cell yields no regression verdict, only `insufficient trials`.
+- A **Profile** is a single command template with `{{prompt_file}}` and `{{workdir}}`; the agent is done when the process exits. A **Suite** is discovered from `suites/<suite>/*.yaml`.
+- Pass is not just exit 0: a trial passes when the success command exits successfully **and** no protected path changed relative to the starting commit. A protected-path change marks the trial `tampered`, and a tampered trial never passes.
+- Pass rate is passed trials over all trials that ran. Trials that never started are `not_run`, excluded from the pass rate but never hidden from the report. Fewer than three trials on a cell yields no regression verdict, only `insufficient trials`.
 
 ## Tech stack
 
@@ -57,6 +41,7 @@ Pass rate is passed trials over all trials that ran. Trials that never started a
 - **Storage: SQLite.** Runs, trials, scores and baselines under `.gauntlet/gauntlet.db`.
 - **Tracing: OpenTelemetry.** v1 emits spans for run → trial → success-command execution only; agent-step and tool-call spans wait for a profile with a structured output mode. Spans are always recorded locally and stored in SQLite with the run, so `gauntlet trace [run-id]` renders them offline (ADR 0011); they also export over OTLP/HTTP when an endpoint is configured, so local runs and tests stay offline. Viewable in Langfuse or locally. Langfuse attribute map: ADR 0013.
 - **Dashboard/results: Go** (`internal/dashboard`, server-rendered HTML, no frontend build). `gauntlet dashboard` serves recorded runs as web pages; `gauntlet results` stitches them into one static HTML page.
+- **Terminal UI: Go** (`internal/tui`, Bubble Tea v2 / Lip Gloss v2 / Bubbles v2 on the `charm.land` paths). `gauntlet tui` is a full-screen viewer (runs, report, trials, trace, compare) and run launcher with live per-trial progress via `run.Request.OnTrial`. It owns no persistence or execution: viewing goes through `store.Store`, launching through the same `run.Execute` path as the CLI, with provider degradation recorded in the manifest/trial facts instead of written to stderr.
 
 Constraint: development happens on a modest laptop (16GB RAM, HDD, no strong GPU, WSL2). Keep builds light, avoid heavy toolchains and large dependency trees, and never require a local GPU. Models are called through hosted or free-tier APIs.
 
@@ -78,7 +63,7 @@ One YAML file per task, stored in `suites/<suite>/<task>.yaml` (repo or local pa
 
 ## Status and scope
 
-v1 is implemented end to end: `run`, `report`, `baseline`, `compare`, parallel trials in separate worktrees (sandboxed via agentbox where the platform allows it — Linux/WSL2; agentbox does not run on native Windows), multiple trials per pair with pass-rate reporting, traces in SQLite exported over OpenTelemetry (run, trial and test spans only), and terminal/Markdown results. The self-owned fixture suite in `suites/` started with one Go and one TS task; public-repo tasks were added after. Shipped since v1: the MCP server (`serve-mcp`), the dashboard, the results page, and `runs` listing/cleanup. History lives in `git log` and the README; this file keeps live rules only.
+Current feature state and history: README `## Status` and `git log`. Live platform fact: agentbox sandboxing works only where agentbox runs (Linux/WSL2; not native Windows) — elsewhere trials record `sandbox: none` (see Position in the ecosystem).
 
 Still out of scope:
 
@@ -114,15 +99,11 @@ Remaining roadmap:
 - Detached recordings: launch runs over ~5 minutes detached — `Start-Process pwsh -File .gauntlet/record-<suite>.ps1` logging to `.gauntlet/record-<suite>.log` — and check the log on resume. Background shells die with the server.
 - Session handoffs: write resume state to `.gauntlet/HANDOFF.md` (the gitignored runtime dir) and read it first on resume; keep it current whenever work pauses mid-priority. Temp folders may be wiped between sessions.
 - Completion claims: call work done only with evidence in hand — the exact command run, its exit status, and its output. Claims about Antakarsa or agentbox additionally require checking those sibling checkouts (see Position in the ecosystem). Implemented-but-unrun is a draft, not done.
-- No container runtime on this machine (docker/podman absent on Windows and WSL, checked 2026-12-11): live verification against self-hosted services needs a user-named target — surface that before the done-bar depends on it.
+- Live verification against a self-hosted service needs a user-named target — surface that before the done-bar depends on it.
 
 ## Naming
 
-Checked on 2026-12-03. The name `gauntlet` stays.
-
-- `github.com/hamzahraihan/gauntlet` exists and is ours. Go module path: `github.com/hamzahraihan/gauntlet`.
-- The unscoped npm name `gauntlet` is taken (2014), as are crates.io and PyPI. Any published TypeScript package must be scoped.
-- GitHub collisions to differentiate against in the repo description: `project-gauntlet/gauntlet` (823★ Rust launcher), `gauntlet-lang/gauntlet`, and `prime-radiant-inc/gauntlet` (LLM QA harness, closest in scope).
+The name `gauntlet` stays. Go module path: `github.com/hamzahraihan/gauntlet`. Any published TypeScript package must be scoped (the unscoped npm name is taken). Collision inventory and rationale: README `## Name`.
 
 ## Agent skills
 

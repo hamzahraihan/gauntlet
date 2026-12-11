@@ -17,10 +17,7 @@ Single-context repo (this repo):
 ```
 /
 ├── GLOSSARY.md
-├── docs/decisions/
-│   ├── 0001-antakarsa-owns-worktrees-not-launches.md
-│   ├── 0002-tampering-fails-a-trial.md
-│   └── 0003-degraded-runs-are-two-facts.md
+├── docs/decisions/   ← one `<NNNN>-<slug>.md` per decision; list the directory, do not enumerate here
 └── internal/
 ```
 

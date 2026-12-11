@@ -12,7 +12,7 @@ It answers three questions with data instead of gut feeling:
 
 ## Status
 
-v1 is functional: `init`, `validate`, `run`, `report`, `baseline` and `compare` work end to end on Windows. The agentbox runner was verified in WSL2 with a no-network probe, and can now pass an explicit network mode to hosted-model trials inside the sandbox (see [Degraded runs](#degraded-runs)). Antakarsa integration is verified against 0.1.0 (contract 1.10.0); this machine does not install the binary, so runs fall back to plain git worktrees unless `antakarsa` is on `PATH`. The example below is a real run, not a mock.
+v1 is functional: `init`, `validate`, `run`, `report`, `baseline`, `compare` and `tui` work end to end on Windows. The agentbox runner was verified in WSL2 with a no-network probe, and can now pass an explicit network mode to hosted-model trials inside the sandbox (see [Degraded runs](#degraded-runs)). Antakarsa integration is verified against 0.1.0 (contract 1.10.0); this machine does not install the binary, so runs fall back to plain git worktrees unless `antakarsa` is on `PATH`. The example below is a real run, not a mock.
 
 Not done yet: hosted dashboard, LLM-as-judge scoring, and full hosted-model trials inside the sandbox.
 
@@ -31,6 +31,7 @@ go build -o gauntlet ./cmd/gauntlet
 ./gauntlet trace                   # span tree of the latest run
 ./gauntlet results > results.html   # every recorded run as one page
 ./gauntlet dashboard               # browse runs at http://127.0.0.1:8080
+./gauntlet tui                     # terminal viewer + run launcher (needs a TTY)
 ```
 
 A task is one YAML file in `suites/<suite>/`:
@@ -67,6 +68,17 @@ Gauntlet substitutes `{{prompt_file}}` and `{{workdir}}`, spawns the command, an
 The three OpenCode flags matter for a fair comparison. `--agent build` pins the stock agent: a user-level agent plugin can give its own agents a different model and fall back to another model mid-session, which would silently invalidate a model comparison. `--standalone` gives each trial a private server so parallel trials cannot contend in one shared background service, and `--archived` keeps scripted sessions out of the session list.
 
 Free-tier quota is per provider and can disappear. When a model's allowance runs out, OpenCode exits almost immediately with `Error: Free usage limit reached`; Gauntlet scores that process as `failed`, because the agent did not complete the task. Read the trial's `agent.log` before blaming the model, and keep more than one profile with live quota in `gauntlet.yaml`.
+
+## Terminal UI
+
+`gauntlet tui [--config PATH]` opens a full-screen terminal interface for the same recorded runs the other commands show, and can launch new ones:
+
+- **Runs** list (newest first): `enter` opens a run, `r` jumps to the launcher.
+- **Run report**: `t` trials, `x` trace tree, `c` compare against the suite baseline, `B` set this run as the baseline, `esc` back.
+- **Trial detail**: outcome, tamper/protection facts, safety violations, tokens and cost (`n/a` when the agent reported none), step results, and the tail of the agent log and diff. Read the log before blaming the model (see above).
+- **Launcher** (`r` from the runs list): pick a suite, tasks and profiles, set trials per cell and parallelism with `←`/`→`, optionally `--offline`/`--strict` equivalents, then run. `↑`/`↓` (or `j`/`k`) move, `space` selects, `enter` on `[ Run ]` launches. Progress streams in per finished trial; `ctrl+c`/`q` cancels the run and returns to the launcher instead of quitting.
+
+Launching from the TUI goes through the same `run` path as the CLI, so scoring, worktree/sandbox degradation facts (`workspace:`, `sandbox:` in the manifest and report) and exit semantics are identical; provider warnings that would corrupt the screen are suppressed and recorded as facts instead. The footer on every screen lists the keys that screen accepts.
 
 ## How scoring works
 
@@ -203,4 +215,6 @@ CI (`.github/workflows/ci.yml`) runs the same checks on Ubuntu and Windows for e
 
 ## Name
 
-`gauntlet` is also the name of unrelated projects, including `project-gauntlet/gauntlet` (a Rust launcher) and `prime-radiant-inc/gauntlet` (an LLM QA harness). This project is `github.com/hamzahraihan/gauntlet`: a Go eval harness that scores by tests and protected paths, records provider degradation honestly, and reuses agentbox and Antakarsa rather than reimplementing isolation and workspaces.
+`gauntlet` is also the name of unrelated projects, including `project-gauntlet/gauntlet` (a Rust launcher), `gauntlet-lang/gauntlet`, and `prime-radiant-inc/gauntlet` (an LLM QA harness, closest in scope) — differentiate against these in the repo description. This project is `github.com/hamzahraihan/gauntlet`: a Go eval harness that scores by tests and protected paths, records provider degradation honestly, and reuses agentbox and Antakarsa rather than reimplementing isolation and workspaces.
+
+The unscoped npm name `gauntlet` is taken (2014), as are the crates.io and PyPI names; any published TypeScript package must be scoped.
