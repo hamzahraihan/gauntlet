@@ -270,6 +270,65 @@ func TestLoadUnknownRun(t *testing.T) {
 	}
 }
 
+func TestRecordTraceExportPatchesManifest(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	started := time.Date(2026, 12, 4, 9, 30, 0, 0, time.UTC)
+	manifest := testManifest("run-trace-export", started)
+
+	if err := s.CreateRun(ctx, manifest); err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	// A manifest written before the field existed (empty TraceExport)
+	// loads with the outcome unset.
+	got, err := s.Load(ctx, manifest.ID)
+	if err != nil {
+		t.Fatalf("Load before patch: %v", err)
+	}
+	if got.Manifest.TraceExport != "" {
+		t.Errorf("TraceExport before patch = %q, want empty", got.Manifest.TraceExport)
+	}
+
+	if err := s.FinishRun(ctx, manifest.ID, model.RunCompleted, started.Add(time.Minute)); err != nil {
+		t.Fatalf("FinishRun: %v", err)
+	}
+	if err := s.RecordTraceExport(ctx, manifest.ID, model.TraceExportOK); err != nil {
+		t.Fatalf("RecordTraceExport ok: %v", err)
+	}
+	got, err = s.Load(ctx, manifest.ID)
+	if err != nil {
+		t.Fatalf("Load after patch: %v", err)
+	}
+	if got.Manifest.TraceExport != model.TraceExportOK {
+		t.Errorf("TraceExport = %q, want %q", got.Manifest.TraceExport, model.TraceExportOK)
+	}
+	// The patch must not disturb the rest of the manifest or the
+	// lifecycle columns Load overlays status/finished from.
+	if got.Manifest.ID != manifest.ID || got.Manifest.Suite != manifest.Suite ||
+		got.Manifest.Status != model.RunCompleted || !reflect.DeepEqual(got.Manifest.Tasks, manifest.Tasks) {
+		t.Errorf("manifest after patch = %+v, want identity/status/tasks preserved", got.Manifest)
+	}
+
+	// A later recording replaces the earlier outcome.
+	if err := s.RecordTraceExport(ctx, manifest.ID, model.TraceExportFailed); err != nil {
+		t.Fatalf("RecordTraceExport failed: %v", err)
+	}
+	got, err = s.Load(ctx, manifest.ID)
+	if err != nil {
+		t.Fatalf("Load after re-patch: %v", err)
+	}
+	if got.Manifest.TraceExport != model.TraceExportFailed {
+		t.Errorf("TraceExport after re-patch = %q, want %q", got.Manifest.TraceExport, model.TraceExportFailed)
+	}
+
+	if err := s.RecordTraceExport(ctx, "does-not-exist", model.TraceExportOK); !errors.Is(err, ErrRunNotFound) {
+		t.Errorf("RecordTraceExport unknown run = %v, want ErrRunNotFound", err)
+	}
+	if err := s.RecordTraceExport(ctx, "", model.TraceExportOK); err == nil {
+		t.Error("RecordTraceExport with empty run id = nil, want error")
+	}
+}
+
 func TestLatestSkipsRunning(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()

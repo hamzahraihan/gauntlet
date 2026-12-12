@@ -46,6 +46,79 @@ func (r *recorder) Shutdown(context.Context) error { return nil }
 // or many MCP tool calls; TakeSpans keeps the two cases apart by trace ID.
 var local = &recorder{}
 
+// exportState is the process-wide record of the OTLP exporter's outcome,
+// beside local. Setup fills it in; the recordingExporter below counts
+// successes and failures through it; FlushExport reads and resets it, so a
+// long-lived process (MCP, TUI) judges each run on its own exports.
+type exportState struct {
+	mu          sync.Mutex
+	configured  bool // an OTLP endpoint env var was set at Setup
+	setupFailed bool // the endpoint was set but building the exporter failed
+	provider    *sdktrace.TracerProvider
+	ok          int
+	errs        int
+}
+
+var currentExport = &exportState{}
+
+// recordingExporter wraps the OTLP exporter and counts export outcomes. The
+// batch processor reports asynchronous export failures only through
+// otel.Handle (stderr), so without this count a failed final batch would
+// look like a clean flush.
+type recordingExporter struct {
+	next  sdktrace.SpanExporter
+	state *exportState
+}
+
+func (e *recordingExporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
+	err := e.next.ExportSpans(ctx, spans)
+	e.state.mu.Lock()
+	if err != nil {
+		e.state.errs++
+	} else {
+		e.state.ok++
+	}
+	e.state.mu.Unlock()
+	return err
+}
+
+func (e *recordingExporter) Shutdown(ctx context.Context) error {
+	return e.next.Shutdown(ctx)
+}
+
+// FlushExport forces buffered spans out and reports the export outcome for
+// the run that just ended: disabled when no endpoint is configured (Setup
+// never called, OTEL_SDK_DISABLED, or no endpoint env), failed when the
+// exporter could not be built or any export errored, and ok when the flush
+// was clean. Only the outcome is returned: raw exporter errors can embed
+// the endpoint URL, so they stay on stderr and never reach a manifest.
+func FlushExport(ctx context.Context) model.TraceExportKind {
+	currentExport.mu.Lock()
+	configured, setupFailed, provider := currentExport.configured, currentExport.setupFailed, currentExport.provider
+	currentExport.mu.Unlock()
+
+	if setupFailed {
+		currentExport.mu.Lock()
+		currentExport.ok, currentExport.errs = 0, 0
+		currentExport.mu.Unlock()
+		return model.TraceExportFailed
+	}
+	if !configured || provider == nil {
+		return model.TraceExportDisabled
+	}
+	flushCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	flushErr := provider.ForceFlush(flushCtx)
+	currentExport.mu.Lock()
+	errs := currentExport.errs
+	currentExport.ok, currentExport.errs = 0, 0
+	currentExport.mu.Unlock()
+	if flushErr != nil || errs > 0 {
+		return model.TraceExportFailed
+	}
+	return model.TraceExportOK
+}
+
 // TakeSpans removes and returns every recorded span of one trace. It returns
 // nil when the trace has no spans left, so a second call is empty.
 func TakeSpans(traceID string) []model.Span {
@@ -101,6 +174,10 @@ func convert(s sdktrace.ReadOnlySpan) model.Span {
 func Setup(ctx context.Context, version string) (func(context.Context) error, error) {
 	noop := func(context.Context) error { return nil }
 	if os.Getenv("OTEL_SDK_DISABLED") == "true" {
+		currentExport.mu.Lock()
+		currentExport.configured, currentExport.setupFailed, currentExport.provider = false, false, nil
+		currentExport.ok, currentExport.errs = 0, 0
+		currentExport.mu.Unlock()
 		return noop, nil
 	}
 
@@ -113,15 +190,27 @@ func Setup(ctx context.Context, version string) (func(context.Context) error, er
 			attribute.String("service.version", version),
 		)),
 	}
-	if os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") != "" || os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" {
+	endpointConfigured := os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") != "" || os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != ""
+	if endpointConfigured {
 		exporter, err := otlptracehttp.New(ctx)
 		if err != nil {
+			// Record the failure even though Setup fails: a run must be
+			// able to say its export failed, not merely that tracing
+			// was never installed.
+			currentExport.mu.Lock()
+			currentExport.configured, currentExport.setupFailed, currentExport.provider = true, true, nil
+			currentExport.ok, currentExport.errs = 0, 0
+			currentExport.mu.Unlock()
 			return nil, fmt.Errorf("trace: exporter: %w", err)
 		}
-		opts = append(opts, sdktrace.WithBatcher(exporter))
+		opts = append(opts, sdktrace.WithBatcher(&recordingExporter{next: exporter, state: currentExport}))
 	}
 	provider := sdktrace.NewTracerProvider(opts...)
 	otel.SetTracerProvider(provider)
+	currentExport.mu.Lock()
+	currentExport.configured, currentExport.setupFailed, currentExport.provider = endpointConfigured, false, provider
+	currentExport.ok, currentExport.errs = 0, 0
+	currentExport.mu.Unlock()
 
 	return func(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)

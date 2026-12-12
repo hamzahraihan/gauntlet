@@ -200,6 +200,31 @@ gauntlet run <suite> ...
 
 For a self-hosted instance, use its base URL instead (for example `http://localhost:3000/api/public/otel`). The `x-langfuse-ingestion-version=4` header opts into real-time ingestion instead of Langfuse's delayed batch path. If your instance's OTEL documentation shows a different authorization form (for example `Authorization: Bearer <sk-lf-...>` with a `langfuse-project-id` header), use that — Gauntlet only forwards the headers.
 
+Each run records how its export ended as a fact on the run manifest (`trace_export` in `run.json`, shown as `trace-export: …` in the report header): `ok` when the configured endpoint accepted the flushed batch, `failed` when an endpoint was configured but building or using the exporter failed, and `disabled` when no endpoint was configured (including `OTEL_SDK_DISABLED=true`). Only the outcome is recorded — exporter error text stays on stderr, because SDK errors can embed the endpoint URL.
+
+#### Verifying against Langfuse Cloud (user-run checklist)
+
+Live Cloud verification needs your own Langfuse project keys, so run it yourself:
+
+1. Point the standard OTLP environment at Langfuse Cloud, with `OTEL_SDK_DISABLED` unset (or not `true`):
+
+   ```sh
+   export OTEL_EXPORTER_OTLP_ENDPOINT=https://cloud.langfuse.com/api/public/otel
+   export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic <base64 of pk-lf-...:sk-lf-...>,x-langfuse-ingestion-version=4"
+   ```
+
+   `OTEL_EXPORTER_OTLP_ENDPOINT` is a base URL — the SDK appends `/v1/traces`. Equivalently, set the full path with `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://cloud.langfuse.com/api/public/otel/v1/traces` instead. Keep the keys in your shell environment only; never paste them into a profile, a task spec, or a committed file.
+
+2. Run one small suite (one trial is enough to prove the path):
+
+   ```sh
+   gauntlet run <suite> --trials 1
+   ```
+
+3. In the Langfuse Cloud UI, expect one trace named `<suite> run <run-id>` (the run id is the one in the report header and `run.json`), with the trial and success-command spans under it. The `x-langfuse-ingestion-version=4` header opts into real-time ingestion, so it should appear promptly rather than via the delayed batch path.
+
+4. Expect the recorded fact to agree: `"trace_export": "ok"` in `.gauntlet/runs/<run-id>/run.json` and `trace-export: ok` in the report header. If it says `failed`, check the endpoint and authorization header first and read the `tracing …` message on stderr (no error detail is stored in the manifest, by design). If it says `disabled`, the endpoint env vars were not set in the shell that launched the run, or `OTEL_SDK_DISABLED=true`.
+
 ## Development
 
 ```sh

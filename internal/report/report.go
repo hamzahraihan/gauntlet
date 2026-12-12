@@ -88,7 +88,7 @@ func writeTextHeader(b *strings.Builder, m model.RunManifest) {
 	fmt.Fprintf(b, "run:       %s\n", orDash(m.ID))
 	fmt.Fprintf(b, "suite:     %s\n", orDash(m.Suite))
 	fmt.Fprintf(b, "status:    %s\n", orDash(string(m.Status)))
-	fmt.Fprintf(b, "workspace: %s  sandbox: %s%s\n", kindOrUnknown(string(m.Workspace)), kindOrUnknown(string(m.Sandbox)), sandboxNetSuffix(m))
+	fmt.Fprintf(b, "workspace: %s  sandbox: %s%s%s\n", kindOrUnknown(string(m.Workspace)), kindOrUnknown(string(m.Sandbox)), sandboxNetSuffix(m), traceExportSuffix(m))
 	fmt.Fprintf(b, "trials:    %d  parallel: %d\n", m.Trials, m.Parallel)
 	fmt.Fprintf(b, "started:   %s\n", formatTime(m.StartedAt))
 	if m.Status != "" && m.Status != model.RunCompleted {
@@ -100,7 +100,7 @@ func writeMarkdownHeader(b *strings.Builder, m model.RunManifest) {
 	fmt.Fprintf(b, "- run: %s\n", orDash(m.ID))
 	fmt.Fprintf(b, "- suite: %s\n", orDash(m.Suite))
 	fmt.Fprintf(b, "- status: %s\n", orDash(string(m.Status)))
-	fmt.Fprintf(b, "- workspace: %s  sandbox: %s%s\n", kindOrUnknown(string(m.Workspace)), kindOrUnknown(string(m.Sandbox)), sandboxNetSuffix(m))
+	fmt.Fprintf(b, "- workspace: %s  sandbox: %s%s%s\n", kindOrUnknown(string(m.Workspace)), kindOrUnknown(string(m.Sandbox)), sandboxNetSuffix(m), traceExportSuffix(m))
 	fmt.Fprintf(b, "- trials: %d  parallel: %d\n", m.Trials, m.Parallel)
 	fmt.Fprintf(b, "- started: %s\n", formatTime(m.StartedAt))
 	if m.Status != "" && m.Status != model.RunCompleted {
@@ -293,6 +293,15 @@ func orDash(s string) string {
 	return s
 }
 
+// traceExportSuffix extends the header line only when a trace-export
+// outcome was recorded, so reports of older runs keep their exact shape.
+func traceExportSuffix(m model.RunManifest) string {
+	if m.TraceExport == "" {
+		return ""
+	}
+	return "  trace-export: " + string(m.TraceExport)
+}
+
 // sandboxNetSuffix extends the header line only when a network mode was
 // recorded, so reports of older or unconfined runs keep their exact shape.
 func sandboxNetSuffix(m model.RunManifest) string {
@@ -473,6 +482,9 @@ func newHTMLView(res model.RunResult) htmlView {
 	}
 	if m.SandboxMemoryBytes > 0 {
 		sandbox += " (memory: " + model.FormatBytes(m.SandboxMemoryBytes) + ")"
+	}
+	if m.TraceExport != "" {
+		sandbox += " (trace-export: " + string(m.TraceExport) + ")"
 	}
 
 	v := htmlView{

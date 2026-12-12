@@ -42,6 +42,9 @@ type Store interface {
 	SaveSpans(ctx context.Context, runID string, spans []model.Span) error
 	LoadSpans(ctx context.Context, runID string) ([]model.Span, error)
 	FinishRun(ctx context.Context, runID string, status model.RunStatus, finished time.Time) error
+	// RecordTraceExport patches the trace-export outcome into the stored
+	// manifest JSON (frozen at CreateRun); Load returns it on the manifest.
+	RecordTraceExport(ctx context.Context, runID string, kind model.TraceExportKind) error
 	// Load returns the manifest and trials ordered by task, profile, index.
 	Load(ctx context.Context, runID string) (model.RunResult, error)
 	Latest(ctx context.Context) (string, error)

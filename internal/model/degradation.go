@@ -26,6 +26,21 @@ const (
 	SandboxNone     SandboxKind = "none"
 )
 
+// TraceExportKind is the recorded outcome of exporting one run's spans over
+// OTLP/HTTP. It is a run-level fact only: export runs through one
+// process-wide batcher flushed once per run, so there is no per-trial
+// attempt to record. The empty value means the manifest predates the field.
+// No failure detail is recorded alongside it: exporter errors can embed the
+// endpoint (and any userinfo in it), so only the outcome is persisted and
+// the raw error stays on stderr.
+type TraceExportKind string
+
+const (
+	TraceExportOK       TraceExportKind = "ok"
+	TraceExportFailed   TraceExportKind = "failed"
+	TraceExportDisabled TraceExportKind = "disabled"
+)
+
 // SandboxNet is the network mode passed to agentbox as --net. It is a
 // separate fact from SandboxKind: agentbox with no network and agentbox with
 // unrestricted network are confined very differently. The empty value means

@@ -133,6 +133,52 @@ func TestRenderShowsSandboxMemoryWhenRecorded(t *testing.T) {
 	}
 }
 
+// The trace-export outcome is a recorded fact of the run: when recorded it
+// appears in every report header; when absent (a manifest predating the
+// field) the headers keep their exact previous shape.
+func TestRenderShowsTraceExportWhenRecorded(t *testing.T) {
+	for _, kind := range []model.TraceExportKind{model.TraceExportOK, model.TraceExportFailed, model.TraceExportDisabled} {
+		res := sampleResult()
+		res.Manifest.TraceExport = kind
+
+		out, err := Render(res)
+		if err != nil {
+			t.Fatalf("Render(%s): %v", kind, err)
+		}
+		if !strings.Contains(out, "trace-export: "+string(kind)) {
+			t.Errorf("Render header missing trace-export %s:\n%s", kind, out)
+		}
+		md, err := Markdown(res)
+		if err != nil {
+			t.Fatalf("Markdown(%s): %v", kind, err)
+		}
+		if !strings.Contains(md, "trace-export: "+string(kind)) {
+			t.Errorf("Markdown header missing trace-export %s:\n%s", kind, md)
+		}
+		html, err := HTML(res)
+		if err != nil {
+			t.Fatalf("HTML(%s): %v", kind, err)
+		}
+		if !strings.Contains(html, "trace-export: "+string(kind)) {
+			t.Errorf("HTML header missing trace-export %s", kind)
+		}
+	}
+
+	res := sampleResult()
+	out, _ := Render(res)
+	if strings.Contains(out, "trace-export") {
+		t.Errorf("Render showed trace-export with none recorded:\n%s", out)
+	}
+	md, _ := Markdown(res)
+	if strings.Contains(md, "trace-export") {
+		t.Errorf("Markdown showed trace-export with none recorded:\n%s", md)
+	}
+	html, _ := HTML(res)
+	if strings.Contains(html, "trace-export") {
+		t.Errorf("HTML showed trace-export with none recorded")
+	}
+}
+
 func TestRenderAllNotRunCell(t *testing.T) {
 	res := model.RunResult{
 		Manifest: testManifest("run-empty", model.WorkspaceAntakarsa, model.SandboxAgentbox),
