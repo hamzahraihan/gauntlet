@@ -48,6 +48,9 @@ func (i runItem) Title() string { return i.row.ID }
 
 func (i runItem) Description() string {
 	parts := []string{i.row.Suite, i.row.Status, fmt.Sprintf("%d/%d passed", i.row.Passed, i.row.Ran)}
+	if i.row.NotRun > 0 {
+		parts = append(parts, fmt.Sprintf("%d not run", i.row.NotRun))
+	}
 	if !i.row.Started.IsZero() {
 		parts = append(parts, i.row.Started.Format("2006-01-02 15:04"))
 	}
@@ -324,7 +327,11 @@ func trialDetailText(t gauntletmodel.Trial) string {
 	}
 	fmt.Fprintf(&b, "cost:     %s\n", formatCostPtr(t.CostUSD))
 	fmt.Fprintf(&b, "tokens:   %s\n", formatTokensPtr(t.Tokens))
-	fmt.Fprintf(&b, "diff:     %d file(s), +%d -%d\n", t.Diff.Files, t.Diff.Added, t.Diff.Removed)
+	if t.Outcome == gauntletmodel.NotRun {
+		fmt.Fprintf(&b, "diff:     n/a\n")
+	} else {
+		fmt.Fprintf(&b, "diff:     %d file(s), +%d -%d\n", t.Diff.Files, t.Diff.Added, t.Diff.Removed)
+	}
 
 	if len(t.Tampered) > 0 {
 		b.WriteString("\ntampered paths:\n")
@@ -355,8 +362,9 @@ func trialDetailText(t gauntletmodel.Trial) string {
 	}
 
 	step, ok := agentStep(t)
-	if !ok || step.LogPath == "" {
+	if !ok {
 		b.WriteString("\nagent log: n/a (no step log recorded)\n")
+		b.WriteString("diff.patch: n/a (no step log recorded)\n")
 		return b.String()
 	}
 	fmt.Fprintf(&b, "\nagent log (%s):\n", filepath.Base(step.LogPath))
@@ -375,7 +383,7 @@ func trialDetailText(t gauntletmodel.Trial) string {
 // to the first step with a log path.
 func agentStep(t gauntletmodel.Trial) (gauntletmodel.StepRun, bool) {
 	for _, s := range t.Steps {
-		if s.Name == "agent" {
+		if s.Name == "agent" && s.LogPath != "" {
 			return s, true
 		}
 	}
@@ -438,9 +446,16 @@ func readTail(path string) (string, error) {
 		return "", err
 	}
 	if truncated {
-		return "[truncated]\n" + sanitizeText(strings.ToValidUTF8(string(data), "")), nil
+		s := strings.ToValidUTF8(string(data), "")
+		// The seek lands mid-line; drop the partial first line so the
+		// tail starts at a line boundary (kept whole when there is no
+		// newline at all).
+		if i := strings.IndexByte(s, '\n'); i >= 0 {
+			s = s[i+1:]
+		}
+		return "[truncated]\n" + sanitizeText(s), nil
 	}
-	return sanitizeText(string(data)), nil
+	return sanitizeText(strings.ToValidUTF8(string(data), "")), nil
 }
 
 func tailOrNote(path string) string {

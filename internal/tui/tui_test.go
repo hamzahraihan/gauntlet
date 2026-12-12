@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -755,6 +756,158 @@ func TestOptionsContextPropagatesToModel(t *testing.T) {
 	m := newModel(t, Options{Ctx: ctx})
 	if m.context() != ctx {
 		t.Fatal("model context is not the Options.Ctx")
+	}
+}
+
+func TestTrialDetailFallsBackToLoggedStepForDiff(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "setup.log"), []byte("setup log hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "diff.patch"), []byte("fallback patch xyz\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	trial := sampleTrial(dir)
+	trial.Steps = []gauntletmodel.StepRun{
+		{Name: "setup", ExitCode: 0, LogPath: filepath.Join(dir, "setup.log")},
+		{Name: "agent", ExitCode: 0}, // no log recorded for the agent step
+	}
+	text := trialDetailText(trial)
+	if !strings.Contains(text, "agent log (setup.log):") || !strings.Contains(text, "setup log hello") {
+		t.Fatalf("detail should fall back to the logged setup step:\n%s", text)
+	}
+	if !strings.Contains(text, "fallback patch xyz") {
+		t.Fatalf("detail missing diff.patch beside the fallback log:\n%s", text)
+	}
+}
+
+func TestTrialDetailNoLogAnywhereShowsDiffNA(t *testing.T) {
+	trial := sampleTrial(t.TempDir())
+	trial.Steps = []gauntletmodel.StepRun{{Name: "agent", ExitCode: 0}}
+	text := trialDetailText(trial)
+	if !strings.Contains(text, "agent log: n/a (no step log recorded)") {
+		t.Fatalf("detail missing agent-log n/a:\n%s", text)
+	}
+	if !strings.Contains(text, "diff.patch: n/a (no step log recorded)") {
+		t.Fatalf("detail missing diff.patch n/a:\n%s", text)
+	}
+}
+
+func TestTrialDetailNotRunShowsDiffNA(t *testing.T) {
+	trial := sampleTrial(t.TempDir())
+	trial.Outcome = gauntletmodel.NotRun
+	text := trialDetailText(trial)
+	if !strings.Contains(text, "diff:     n/a") {
+		t.Fatalf("not_run detail should show diff n/a:\n%s", text)
+	}
+	if strings.Contains(text, "file(s)") {
+		t.Fatalf("not_run detail shows unknown diff counts as numbers:\n%s", text)
+	}
+}
+
+func TestRunsListDescriptionShowsNotRun(t *testing.T) {
+	res := cannedRun("run-x", "suite-a", []gauntletmodel.Trial{
+		{TaskID: "task-a", Profile: "prof-1", Outcome: gauntletmodel.NotRun},
+		{TaskID: "task-a", Profile: "prof-1", Outcome: gauntletmodel.NotRun},
+		{TaskID: "task-a", Profile: "prof-1", Outcome: gauntletmodel.Passed},
+	})
+	row := summarizeRun(res)
+	if row.NotRun != 2 {
+		t.Fatalf("summarizeRun NotRun = %d, want 2", row.NotRun)
+	}
+	desc := runItem{row: row}.Description()
+	if !strings.Contains(desc, "1/1 passed") || !strings.Contains(desc, "2 not run") {
+		t.Fatalf("description = %q, want passed and not-run counts", desc)
+	}
+
+	allNotRun := summarizeRun(cannedRun("run-y", "suite-a", []gauntletmodel.Trial{
+		{TaskID: "task-a", Profile: "prof-1", Outcome: gauntletmodel.NotRun},
+		{TaskID: "task-a", Profile: "prof-1", Outcome: gauntletmodel.NotRun},
+	}))
+	desc = runItem{row: allNotRun}.Description()
+	if !strings.Contains(desc, "0/0 passed") || !strings.Contains(desc, "2 not run") {
+		t.Fatalf("all-not_run description = %q, must not read as just 0/0 passed", desc)
+	}
+}
+
+func TestReadTailInvalidUTF8(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "small.log")
+	data := []byte{0xff, 0xfe, 'h', 'i', '\n', 0xc3, 0x28, '\n'}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tail, err := readTail(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(tail) {
+		t.Fatalf("tail is not valid UTF-8: %q", tail)
+	}
+	if !strings.Contains(tail, "hi") {
+		t.Fatalf("tail lost valid content: %q", tail)
+	}
+	if strings.Contains(tail, "�") {
+		t.Fatalf("tail contains replacement-char garbage: %q", tail)
+	}
+}
+
+func TestNoticeClearedOnBackNavigation(t *testing.T) {
+	m, _, _, _ := loadedRunsModel(t)
+	m = openRun1(t, m)
+
+	// A same-screen result (e.g. baseline set) shows on the run screen.
+	m, _ = send(m, noticeMsg{text: "baseline set for suite \"suite-a\" (run-1)"})
+	if m.notice == "" {
+		t.Fatal("baseline notice should survive on the run screen")
+	}
+
+	// Trial detail back to the trials list clears it.
+	m, _ = send(m, keyOf("t"))
+	m, _ = send(m, keyOf("enter"))
+	if m.screen != screenTrial {
+		t.Fatalf("screen = %v, want screenTrial", m.screen)
+	}
+	m, _ = send(m, noticeMsg{text: "stale trial notice"})
+	m, _ = send(m, keyOf("esc"))
+	if m.screen != screenTrials {
+		t.Fatalf("after esc screen = %v, want screenTrials", m.screen)
+	}
+	if m.notice != "" {
+		t.Fatalf("notice after trial->trials esc = %q, want cleared", m.notice)
+	}
+
+	// Trials back to the run screen (toRunScreen) clears it too.
+	m, _ = send(m, noticeMsg{text: "stale trials notice"})
+	m, _ = send(m, keyOf("esc"))
+	if m.screen != screenRun {
+		t.Fatalf("after esc screen = %v, want screenRun", m.screen)
+	}
+	if m.notice != "" {
+		t.Fatalf("notice after trials->run esc = %q, want cleared", m.notice)
+	}
+
+	// Run back to the runs list clears it.
+	m, _ = send(m, noticeMsg{text: "baseline set for suite \"suite-a\" (run-1)"})
+	m, _ = send(m, keyOf("esc"))
+	if m.screen != screenRuns {
+		t.Fatalf("after esc screen = %v, want screenRuns", m.screen)
+	}
+	if m.notice != "" {
+		t.Fatalf("notice after run->runs esc = %q, want cleared", m.notice)
+	}
+
+	// Launch back to the runs list clears it.
+	m, _ = send(m, keyOf("r"))
+	if m.screen != screenLaunch {
+		t.Fatalf("screen = %v, want screenLaunch", m.screen)
+	}
+	m, _ = send(m, noticeMsg{text: "stale launch notice"})
+	m, _ = send(m, keyOf("esc"))
+	if m.screen != screenRuns {
+		t.Fatalf("after esc screen = %v, want screenRuns", m.screen)
+	}
+	if m.notice != "" {
+		t.Fatalf("notice after launch->runs esc = %q, want cleared", m.notice)
 	}
 }
 

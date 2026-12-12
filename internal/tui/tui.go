@@ -116,6 +116,7 @@ type runRow struct {
 	Started time.Time
 	Passed  int
 	Ran     int
+	NotRun  int
 }
 
 // Messages exchanged between the load/launch commands and Update. Their names
@@ -477,7 +478,9 @@ func (m model) updateComponent(msg tea.Msg) (tea.Model, tea.Cmd) {
 // layouts self-heal on platforms (Windows) where resize messages may not be
 // delivered unprompted. Commands with a caller-visible contract — quit and
 // the load/launch commands — are returned unwrapped so executing them yields
-// exactly their message (tea.QuitMsg, runsLoadedMsg, ...).
+// exactly their message (tea.QuitMsg, runsLoadedMsg, ...). Per-keypress
+// RequestWindowSize is an accepted Windows trade-off pending manual resize
+// validation.
 func (m model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.screen == screenRunning {
 		if keyIs(msg, "ctrl+c", "q") {
@@ -503,6 +506,7 @@ func (m model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.updateTrialsKey(msg)
 	case screenTrial:
 		if keyIs(msg, "esc") {
+			m.notice = ""
 			m.screen = screenTrials
 			return m, tea.RequestWindowSize
 		}
@@ -578,6 +582,7 @@ func (m model) updateRunKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.setBaselineCmd(m.current.Manifest.Suite, m.current.Manifest.ID, m.current.Cells)
 	case keyIs(msg, "esc"):
+		m.notice = ""
 		m.screen = screenRuns
 		if m.needRunsRefresh {
 			m.needRunsRefresh = false
@@ -617,6 +622,7 @@ func (m model) updateTrialsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // toRunScreen returns to the run screen with its report restored in the
 // shared viewport.
 func (m *model) toRunScreen() {
+	m.notice = ""
 	m.screen = screenRun
 	m.setViewportContent(reportText(m.current))
 }

@@ -81,6 +81,7 @@ func summarizeRun(res gauntletmodel.RunResult) runRow {
 	for _, cell := range aggregate(res.Trials) {
 		row.Passed += cell.Passed
 		row.Ran += cell.Ran
+		row.NotRun += cell.NotRun
 	}
 	return row
 }

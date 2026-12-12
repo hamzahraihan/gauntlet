@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -305,7 +306,8 @@ func TestExecuteAcceptsRelativePaths(t *testing.T) {
 }
 
 // OnTrial receives exactly the completed trials: one call per trial saved
-// by a worker, and none for not_run filler rows (there are none here).
+// by a worker, and none for not_run filler rows (covered by
+// TestExecuteDoesNotCallOnTrialForNotRunFillers).
 func TestExecuteCallsOnTrialForCompletedTrials(t *testing.T) {
 	root := t.TempDir()
 	repo := filepath.Join(root, "repo")
@@ -375,6 +377,96 @@ func TestExecuteCallsOnTrialForCompletedTrials(t *testing.T) {
 		if tr.TaskID != "fix-it" || tr.Profile != "fake" || tr.Outcome != model.Passed {
 			t.Errorf("OnTrial trial = %+v", tr)
 		}
+	}
+}
+
+// cancelOnCreateRunStore cancels ctx right after the run row is created.
+// A context cancelled before Execute would die earlier, in Prepare or
+// CreateRun, before any filler row is scheduled; cancelling here means the
+// workers never start, so every planned trial becomes a not_run filler.
+type cancelOnCreateRunStore struct {
+	store.Store
+	cancel context.CancelFunc
+}
+
+func (s cancelOnCreateRunStore) CreateRun(ctx context.Context, m model.RunManifest) error {
+	err := s.Store.CreateRun(ctx, m)
+	s.cancel()
+	return err
+}
+
+// TestExecuteDoesNotCallOnTrialForNotRunFillers is the companion to
+// TestExecuteCallsOnTrialForCompletedTrials: trials that never started are
+// saved as not_run fillers and must not be reported through OnTrial.
+func TestExecuteDoesNotCallOnTrialForNotRunFillers(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	mustGitInit(t, repo)
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := model.Task{
+		Schema:    1,
+		ID:        "fix-it",
+		Repo:      repo,
+		Commit:    headCommit(t, repo),
+		Prompt:    "make it fixed",
+		Success:   model.Step{Command: "git grep -q fixed -- main.go", Timeout: 30 * time.Second},
+		Protected: []string{"**/*_test.go"},
+		Budgets:   model.Budgets{WallTime: 30 * time.Second},
+	}
+	s := &suite.Suite{Name: "smoke", Entries: []suite.Entry{{Task: task, SpecHash: "spec-hash"}}}
+	profile := model.Profile{
+		Name:    "fake",
+		Agent:   "test-binary",
+		Command: `"` + exe + `" -test.run=TestRunHelperAgent "{{prompt_file}}"`,
+		Env:     []string{"GAUNTLET_RUN_AGENT=1", "GAUNTLET_RUN_MODE=fix"},
+	}
+
+	st, err := store.Open(filepath.Join(root, "gauntlet.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var mu sync.Mutex
+	var seen []model.Trial
+	res, err := Execute(ctx, Request{
+		Suite:         s,
+		Profiles:      []model.Profile{profile},
+		Trials:        2,
+		Parallel:      1,
+		Store:         cancelOnCreateRunStore{Store: st, cancel: cancel},
+		Workspace:     workspace.Git(),
+		Sandbox:       sandbox.None(),
+		ArtifactsRoot: filepath.Join(root, "runs"),
+		CacheDir:      filepath.Join(root, "cache"),
+		OnTrial: func(tr model.Trial) {
+			mu.Lock()
+			defer mu.Unlock()
+			seen = append(seen, tr)
+		},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Execute error = %v, want context.Canceled", err)
+	}
+	if len(res.Trials) != 2 {
+		t.Fatalf("trials = %d, want 2 not_run fillers", len(res.Trials))
+	}
+	for _, tr := range res.Trials {
+		if tr.Outcome != model.NotRun {
+			t.Errorf("trial outcome = %v, want not_run: %+v", tr.Outcome, tr)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 0 {
+		t.Fatalf("OnTrial calls = %d, want 0 for not_run fillers: %+v", len(seen), seen)
 	}
 }
 

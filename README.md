@@ -73,12 +73,12 @@ Free-tier quota is per provider and can disappear. When a model's allowance runs
 
 `gauntlet tui [--config PATH]` opens a full-screen terminal interface for the same recorded runs the other commands show, and can launch new ones:
 
-- **Runs** list (newest first): `enter` opens a run, `r` jumps to the launcher.
+- **Runs** list (newest first, newest 20 shown — a notice says when more exist or some are unreadable): `enter` opens a run, `r` jumps to the launcher.
 - **Run report**: `t` trials, `x` trace tree, `c` compare against the suite baseline, `B` set this run as the baseline, `esc` back.
 - **Trial detail**: outcome, tamper/protection facts, safety violations, tokens and cost (`n/a` when the agent reported none), step results, and the tail of the agent log and diff. Read the log before blaming the model (see above).
-- **Launcher** (`r` from the runs list): pick a suite, tasks and profiles, set trials per cell and parallelism with `←`/`→`, optionally `--offline`/`--strict` equivalents, then run. `↑`/`↓` (or `j`/`k`) move, `space` selects, `enter` on `[ Run ]` launches. Progress streams in per finished trial; `ctrl+c`/`q` cancels the run and returns to the launcher instead of quitting.
+- **Launcher** (`r` from the runs list): pick a suite, tasks and profiles, set trials per cell and parallelism with `←`/`→`, optionally `--offline`/`--strict` equivalents, then run. `↑`/`↓` (or `j`/`k`) move, `space`/`enter` selects and launches from `[ Run ]`. Progress streams in per finished trial; `ctrl+c`/`q` cancels the run instead of quitting; a saved (incomplete) run opens for inspection, otherwise you return to the launcher.
 
-Launching from the TUI goes through the same `run` path as the CLI, so scoring, worktree/sandbox degradation facts (`workspace:`, `sandbox:` in the manifest and report) and exit semantics are identical; provider warnings that would corrupt the screen are suppressed and recorded as facts instead. The footer on every screen lists the keys that screen accepts.
+Launching from the TUI goes through the same `run` path as the CLI, so scoring and the worktree/sandbox degradation facts (`workspace:`, `sandbox:` in the manifest and report) are the same; the launcher offers `--offline`/`--strict` equivalents but has no `--require-sandbox`, `--sandbox-net` or `--sandbox-memory` (sandbox network is hardcoded off). Provider warnings that would corrupt the screen are suppressed and recorded as facts instead. The footer on every screen lists that screen's main keys. Launching requires a loadable config and suites; without them the viewer still opens and launching is unavailable.
 
 ## How scoring works
 

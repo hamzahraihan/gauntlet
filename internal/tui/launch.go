@@ -116,6 +116,7 @@ func (m *model) clampLaunchCursor() {
 func (m model) updateLaunchKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case keyIs(msg, "esc"):
+		m.notice = ""
 		m.screen = screenRuns
 		if m.needRunsRefresh {
 			m.needRunsRefresh = false
@@ -297,6 +298,10 @@ func (m model) startLaunch() (tea.Model, tea.Cmd) {
 			}
 		})
 		events <- launchDoneMsg{res: res, err: err}
+		// Defensive pair for waitCmd's !ok branch: the done message
+		// above is buffered and consumed first, so a closed channel
+		// only surfaces if a consumer waits again after it.
+		close(events)
 	}()
 
 	m.screen = screenRunning
