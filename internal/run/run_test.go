@@ -99,6 +99,11 @@ func TestExecuteRunsSuitePersistsAndRenders(t *testing.T) {
 	if res.Manifest.Status != model.RunCompleted {
 		t.Errorf("status = %s", res.Manifest.Status)
 	}
+	// No trace.Setup ran in this test process binary path, so no endpoint
+	// is configured: the run records trace export as disabled.
+	if res.Manifest.TraceExport != model.TraceExportDisabled {
+		t.Errorf("trace_export = %q, want %q", res.Manifest.TraceExport, model.TraceExportDisabled)
+	}
 	if !strings.HasPrefix(res.Manifest.ID, "20260102T030405-") {
 		t.Errorf("run id = %q", res.Manifest.ID)
 	}
@@ -179,6 +184,12 @@ func TestExecuteRunsSuitePersistsAndRenders(t *testing.T) {
 	if written.Status != model.RunCompleted || len(written.Tasks) != 1 || len(written.Profiles) != 1 {
 		t.Errorf("manifest = %+v", written)
 	}
+	if written.TraceExport != model.TraceExportDisabled {
+		t.Errorf("run.json trace_export = %q, want %q", written.TraceExport, model.TraceExportDisabled)
+	}
+	if !strings.Contains(string(manifestBytes), `"trace_export": "disabled"`) {
+		t.Errorf("run.json missing trace_export fact:\n%s", manifestBytes)
+	}
 	if strings.Contains(string(manifestBytes), "fake=1") {
 		t.Error("manifest leaked an environment value")
 	}
@@ -189,6 +200,9 @@ func TestExecuteRunsSuitePersistsAndRenders(t *testing.T) {
 	if !strings.Contains(string(md), "fix-it") || !strings.Contains(string(md), "insufficient trials") {
 		t.Errorf("report.md = %s", md)
 	}
+	if !strings.Contains(string(md), "trace-export: disabled") {
+		t.Errorf("report.md missing trace-export fact:\n%s", md)
+	}
 
 	loaded, err := st.Load(context.Background(), res.Manifest.ID)
 	if err != nil {
@@ -196,6 +210,10 @@ func TestExecuteRunsSuitePersistsAndRenders(t *testing.T) {
 	}
 	if len(loaded.Trials) != 2 {
 		t.Errorf("stored trials = %d", len(loaded.Trials))
+	}
+	// The DB patch made after FinishRun must survive Load.
+	if loaded.Manifest.TraceExport != model.TraceExportDisabled {
+		t.Errorf("stored trace_export = %q, want %q", loaded.Manifest.TraceExport, model.TraceExportDisabled)
 	}
 }
 

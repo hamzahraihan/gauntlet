@@ -54,6 +54,14 @@ each trial's success-command execution. A trace is the story of the run;
 the score is the evidence for what it proved.
 _Avoid_: Log, session
 
+**Trace export**:
+The outcome of sending one run's spans to the configured OTLP endpoint,
+recorded on the run manifest as `trace_export`: `ok` when the flushed
+batch was accepted, `failed` when an endpoint was configured but the
+exporter could not be built or the export errored, and `disabled` when no
+endpoint was configured. Only the outcome is recorded, never error text.
+_Avoid_: Delivery status, upload result
+
 ## Outcome
 
 **Trial outcome**:

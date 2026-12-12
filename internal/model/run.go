@@ -52,12 +52,16 @@ type RunManifest struct {
 	// SandboxMemoryBytes is the per-Run memory budget Gauntlet passed to the
 	// sandbox, in bytes. Zero means it passed none and the sandbox's own
 	// default applied; that is recorded as absence, not as "unlimited".
-	SandboxMemoryBytes int64        `json:"sandbox_memory_bytes,omitempty"`
-	Trials             int          `json:"trials"`
-	Parallel           int          `json:"parallel"`
-	ConfigHash         string       `json:"config_hash"`
-	Tasks              []TaskRef    `json:"tasks"`
-	Profiles           []ProfileRef `json:"profiles"`
+	SandboxMemoryBytes int64 `json:"sandbox_memory_bytes,omitempty"`
+	// TraceExport is the outcome of exporting this run's spans over
+	// OTLP/HTTP (see TraceExportKind). Empty means the manifest predates
+	// the field.
+	TraceExport TraceExportKind `json:"trace_export,omitempty"`
+	Trials      int             `json:"trials"`
+	Parallel    int             `json:"parallel"`
+	ConfigHash  string          `json:"config_hash"`
+	Tasks       []TaskRef       `json:"tasks"`
+	Profiles    []ProfileRef    `json:"profiles"`
 }
 
 // CellScore is the aggregate of every trial of one profile on one task. The

@@ -281,16 +281,17 @@ func Execute(ctx context.Context, req Request) (model.RunResult, error) {
 		manifest.Status = model.RunIncomplete
 	}
 
-	result.Manifest = manifest
 	for _, t := range byJob {
 		if t != nil {
 			result.Trials = append(result.Trials, *t)
 		}
 	}
-	result.Cells = Aggregate(result.Trials)
-	if err := writeArtifacts(runDir, manifest, result); err != nil && execErr == nil {
-		execErr = err
-	}
+
+	// Span attributes and status must land before the explicit End below:
+	// flushing afterwards is what gets this root span (and the run's whole
+	// batch) out, and the deferred End then no-ops. The flush uses the
+	// cleanup context so interrupting the run does not cancel the export
+	// attempt itself; FlushExport bounds it at 10s.
 	span.SetAttributes(
 		attribute.String("gauntlet.status", string(manifest.Status)),
 		attribute.Int("gauntlet.trials.completed", len(result.Trials)),
@@ -298,6 +299,17 @@ func Execute(ctx context.Context, req Request) (model.RunResult, error) {
 	if execErr != nil {
 		span.RecordError(execErr)
 		span.SetStatus(codes.Error, execErr.Error())
+	}
+	span.End()
+	manifest.TraceExport = trace.FlushExport(cleanupCtx)
+	// Best-effort, like the other observability writes: recording that the
+	// export failed must never fail the scored run it describes.
+	_ = req.Store.RecordTraceExport(cleanupCtx, runID, manifest.TraceExport)
+
+	result.Manifest = manifest
+	result.Cells = Aggregate(result.Trials)
+	if err := writeArtifacts(runDir, manifest, result); err != nil && execErr == nil {
+		execErr = err
 	}
 	return result, execErr
 }

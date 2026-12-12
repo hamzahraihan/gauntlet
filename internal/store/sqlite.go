@@ -223,6 +223,47 @@ func (s *sqliteStore) FinishRun(ctx context.Context, runID string, status model.
 	return nil
 }
 
+// RecordTraceExport patches the trace-export outcome into the manifest JSON
+// frozen at CreateRun, read-modify-write. FinishRun only updates lifecycle
+// columns, so this is the one place the stored manifest gains a fact known
+// only after the run ends. ErrRunNotFound when the run does not exist.
+func (s *sqliteStore) RecordTraceExport(ctx context.Context, runID string, kind model.TraceExportKind) error {
+	if runID == "" {
+		return errors.New("store: run id is empty")
+	}
+	var manifestJSON string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT manifest_json FROM runs WHERE id = ?`, runID).Scan(&manifestJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrRunNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("store: load run %q manifest for trace export: %w", runID, err)
+	}
+	var manifest model.RunManifest
+	if err := json.Unmarshal([]byte(manifestJSON), &manifest); err != nil {
+		return fmt.Errorf("store: decode run %q manifest: %w", runID, err)
+	}
+	manifest.TraceExport = kind
+	body, err := json.Marshal(manifest)
+	if err != nil {
+		return fmt.Errorf("store: marshal run %q manifest: %w", runID, err)
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE runs SET manifest_json = ? WHERE id = ?`, string(body), runID)
+	if err != nil {
+		return fmt.Errorf("store: record trace export for %q: %w", runID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: record trace export for %q: %w", runID, err)
+	}
+	if n == 0 {
+		return ErrRunNotFound
+	}
+	return nil
+}
+
 // Load reads one run and all of its trials. Status and FinishedAt come from
 // the lifecycle columns, not from the manifest written at CreateRun. Cells are
 // left nil: aggregation belongs to the caller.

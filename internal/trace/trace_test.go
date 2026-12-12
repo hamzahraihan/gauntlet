@@ -26,6 +26,10 @@ func TestSetupWithoutEndpointRecordsLocally(t *testing.T) {
 	span.End()
 	traceID := span.SpanContext().TraceID().String()
 
+	if got := FlushExport(context.Background()); got != model.TraceExportDisabled {
+		t.Errorf("FlushExport without an endpoint = %q, want %q", got, model.TraceExportDisabled)
+	}
+
 	spans := TakeSpans(traceID)
 	if len(spans) != 1 {
 		t.Fatalf("TakeSpans returned %d spans, want 1", len(spans))
@@ -44,17 +48,42 @@ func TestSetupWithoutEndpointRecordsLocally(t *testing.T) {
 	}
 }
 
-func TestSetupWithEndpointInstallsAProvider(t *testing.T) {
+// OTEL_SDK_DISABLED turns tracing off entirely: the export outcome is
+// disabled even when an endpoint is named.
+func TestFlushExportDisabledWhenSDKDisabled(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
-	t.Setenv("OTEL_SDK_DISABLED", "")
+	t.Setenv("OTEL_SDK_DISABLED", "true")
 
 	shutdown, err := Setup(context.Background(), "test")
 	if err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
-	if err := shutdown(context.Background()); err != nil {
-		t.Fatalf("shutdown: %v", err)
+	defer func() { _ = shutdown(context.Background()) }()
+
+	if got := FlushExport(context.Background()); got != model.TraceExportDisabled {
+		t.Errorf("FlushExport with OTEL_SDK_DISABLED = %q, want %q", got, model.TraceExportDisabled)
+	}
+}
+
+// An endpoint that cannot even be built fails Setup, and the recorded
+// outcome is failed (not disabled): an endpoint was configured, it just
+// never started. A cancelled context makes otlptracehttp.New fail in its
+// Start step, which is the reliable way to force that constructor error
+// through env-only configuration (a malformed endpoint URL is only logged
+// by the SDK and replaced with the default).
+func TestFlushExportFailedWhenExporterSetupFails(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+	t.Setenv("OTEL_SDK_DISABLED", "")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Setup(ctx, "test"); err == nil {
+		t.Fatal("Setup with a cancelled context = nil error, want exporter error")
+	}
+	if got := FlushExport(context.Background()); got != model.TraceExportFailed {
+		t.Errorf("FlushExport after exporter setup failure = %q, want %q", got, model.TraceExportFailed)
 	}
 }
 
