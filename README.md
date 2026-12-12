@@ -63,7 +63,7 @@ profiles:
     command: 'opencode run --standalone --archived --agent build --model 100millionseek/deepseek-v4.1-flash-free --auto --file "{{prompt_file}}" "Complete the task in the attached file."'
 ```
 
-Gauntlet substitutes `{{prompt_file}}` and `{{workdir}}`, spawns the command, and treats process exit as completion. Add a second profile with a different model to compare them.
+Gauntlet substitutes `{{prompt_file}}` and `{{workdir}}`, spawns the command, and treats process exit as completion. Add a second profile with a different model to compare them. The shipped `gauntlet.yaml` also defines an `omp` profile (oh-my-pi) alongside the two OpenCode profiles.
 
 The three OpenCode flags matter for a fair comparison. `--agent build` pins the stock agent: a user-level agent plugin can give its own agents a different model and fall back to another model mid-session, which would silently invalidate a model comparison. `--standalone` gives each trial a private server so parallel trials cannot contend in one shared background service, and `--archived` keeps scripted sessions out of the session list.
 

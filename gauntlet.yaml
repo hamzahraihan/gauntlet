@@ -4,7 +4,7 @@ defaults:
   trials: 3
   parallel: 2
 
-# Both profiles invoke OpenCode; they differ only in the model, which is exactly
+# The two OpenCode profiles differ only in the model, which is exactly
 # the question these runs answer. --auto is required for non-interactive runs;
 # --file attaches the task prompt that gauntlet wrote outside the checkout.
 #
@@ -27,14 +27,20 @@ profiles:
   - name: iceman
     agent: opencode
     command: 'opencode run --standalone --archived --agent build --model opencode/iceman-free --auto --file "{{prompt_file}}" "Complete the task in the attached file. Work in the current repository."'
+  # oh-my-pi (omp): this machine has no omp shim on PATH, so the template
+  # uses absolute quoted bun/cli.js paths — machine-specific, adjust elsewhere.
+  # --auto-approve is the unattended approval flag; the prompt arrives on stdin.
+  - name: omp
+    agent: oh-my-pi
+    command: '"C:\Users\Asep Saepuloh\.bun\bin\bun.exe" run "C:\Users\Asep Saepuloh\.bun\install\global\node_modules\@oh-my-pi\pi-coding-agent\dist\cli.js" -p --auto-approve --no-session --model 100millionseek/deepseek-v4.1-flash-free "Complete the task described on stdin. Work in the current repository." < "{{prompt_file}}"'
 
 # Any non-interactive CLI can be a profile; the runner only needs a command
 # that reads the task and exits. The three below compare whole agent
-# harnesses (Claude Code, Codex, Gemini CLI), not just models. They are
-# commented out because none is installed and authenticated on this machine
-# today (claude crashes on startup, the Gemini account is disabled, codex is
-# absent); uncomment one after installing it and signing in. Each feeds the
-# prompt file on stdin, which works under both sh and cmd.
+# harnesses (Claude Code, Codex, Gemini CLI), not just models, and stay
+# commented out / parked: Codex and Claude are skipped (paid); Gemini is
+# deferred. Senpi/pi were dropped (no free pin found statically, and runtime
+# probes were agent-blocked) — no pi profile is defined. Each sketch feeds
+# the prompt file on stdin, which works under both sh and cmd.
 #  - name: claude-code
 #    agent: claude-code
 #    command: 'claude -p "Complete the task described on stdin. Work in the current repository." --allowedTools "Bash,Read,Edit" < "{{prompt_file}}"'
