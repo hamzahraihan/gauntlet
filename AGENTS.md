@@ -92,7 +92,9 @@ Remaining roadmap:
 ## Working tips
 
 - Fast loop: `go build ./...` plus `go test ./internal/<touched package>`. Run the full `go test ./...` once before committing; it is slow on an HDD machine.
+- TUI tests: keep the model returned by `send()` (`m, cmd = send(...)`); discarding it silently drops state increments such as trace/compare gen and `pendingNotice`.
 - Pre-commit guardrail: `.githooks/pre-commit` runs gofmt-check + `go vet` on staged Go files only (full tests stay in CI). Enable per clone with `git config core.hooksPath .githooks`.
+- Before committing with unrelated WIP present, review `git diff --cached` hunk-by-hunk (`git add -p` discipline); docs commit `5697d10` pulled pre-existing TUI doc hunks into a docs-only commit.
 - When the MCP server (or any process) may be holding the root `gauntlet.exe`, build to `bin/gauntlet.exe` instead; to refresh the registered server, rebuild the root binary before restarting OpenCode, then verify the new tools appear (MCP `tools/list`).
 - Treat `.gauntlet/cache/*` clones as disposable: `validate` force-checks them out at task commits, so edit fixtures in a separate clone.
 - Cap output when probing installed CLIs (`... | Select-Object -First N`); one verbose probe can flood the context.
