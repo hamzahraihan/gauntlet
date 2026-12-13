@@ -27,12 +27,12 @@ profiles:
   - name: iceman
     agent: opencode
     command: 'opencode run --standalone --archived --agent build --model opencode/iceman-free --auto --file "{{prompt_file}}" "Complete the task in the attached file. Work in the current repository."'
-  # oh-my-pi (omp): this machine has no omp shim on PATH, so the template
-  # uses absolute quoted bun/cli.js paths — machine-specific, adjust elsewhere.
+  # oh-my-pi (omp): real omp.exe at the absolute quoted path below — no shim
+  # needed; machine-specific, adjust elsewhere.
   # --auto-approve is the unattended approval flag; the prompt arrives on stdin.
   - name: omp
     agent: oh-my-pi
-    command: '"C:\Users\Asep Saepuloh\.bun\bin\bun.exe" run "C:\Users\Asep Saepuloh\.bun\install\global\node_modules\@oh-my-pi\pi-coding-agent\dist\cli.js" -p --auto-approve --no-session --model 100millionseek/deepseek-v4.1-flash-free "Complete the task described on stdin. Work in the current repository." < "{{prompt_file}}"'
+    command: '"C:\Users\Asep Saepuloh\AppData\Local\omp\omp.exe" -p --auto-approve --no-session --model 100millionseek/deepseek-v4.1-flash-free "Complete the task described on stdin. Work in the current repository." < "{{prompt_file}}"'
 
 # Any non-interactive CLI can be a profile; the runner only needs a command
 # that reads the task and exits. The three below compare whole agent
