@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -89,6 +91,56 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("%s: %w", path, &ValidationError{Problems: problems})
 	}
 	return cfg, nil
+}
+
+// ExecutableProblems returns one problem per profile whose executable — the
+// first token of its command template — cannot be found on this machine. A
+// token containing a path separator, or an absolute path, is checked with
+// os.Stat; any other token is looked up on PATH with exec.LookPath.
+//
+// It is deliberately not part of Load: a config stays loadable when a
+// profile's binary lives on another machine (or has not been installed yet),
+// and only `gauntlet validate` reports the missing executable.
+func (c *Config) ExecutableProblems() []string {
+	if c == nil {
+		return nil
+	}
+	var problems []string
+	for _, p := range c.Profiles {
+		exe := commandExecutable(p.Command)
+		if exe == "" || executableExists(exe) {
+			continue
+		}
+		problems = append(problems, fmt.Sprintf("profile %s: executable %q not found", p.Name, exe))
+	}
+	return problems
+}
+
+// commandExecutable extracts the first token of a command template, honouring
+// a quoted first token such as `"C:\path with space\agent.exe" -p ...`.
+func commandExecutable(command string) string {
+	s := strings.TrimSpace(command)
+	if s == "" {
+		return ""
+	}
+	if s[0] == '"' || s[0] == '\'' {
+		if i := strings.IndexByte(s[1:], s[0]); i >= 0 {
+			return s[1 : 1+i]
+		}
+		return strings.TrimSpace(s[1:])
+	}
+	return strings.Fields(s)[0]
+}
+
+func executableExists(exe string) bool {
+	if strings.ContainsAny(exe, `/\`) || filepath.IsAbs(exe) {
+		info, err := os.Stat(exe)
+		return err == nil && !info.IsDir()
+	}
+	// ErrDot means the executable was found relative to the current
+	// directory (PATH containing "."), which the shell would still run.
+	_, err := exec.LookPath(exe)
+	return err == nil || errors.Is(err, exec.ErrDot)
 }
 
 // spec is the schema: 1 wire format, kept separate from Config so field names

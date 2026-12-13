@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -473,6 +474,51 @@ profiles:
 func TestLoadMissingFile(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "absent.yaml")); err == nil {
 		t.Fatal("Load succeeded for a missing file")
+	}
+}
+
+func TestExecutableProblems(t *testing.T) {
+	// The spaced directory also proves a quoted first token is parsed as one
+	// path, not split at the space (the omp profile's path contains one).
+	dir := filepath.Join(t.TempDir(), "dir with space")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	realExe := filepath.Join(dir, "fake-exe")
+	if err := os.WriteFile(realExe, []byte("not really an executable"), 0o644); err != nil {
+		t.Fatalf("write exe: %v", err)
+	}
+	missingExe := filepath.Join(dir, "no-such-exe")
+
+	tests := []struct {
+		name    string
+		command string
+		wantExe string // executable named in the problem; empty means no problem
+	}{
+		{"nonexistent absolute path", `"` + missingExe + `" {{prompt_file}}`, missingExe},
+		{"real temp file", `"` + realExe + `" {{prompt_file}}`, ""},
+		{"bare name not on PATH", "gauntlet-no-such-binary-xyz {{prompt_file}}", "gauntlet-no-such-binary-xyz"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := loadBody(t, "schema: 1\nprofiles:\n  - name: p\n    agent: a\n    command: '"+tt.command+"'\n")
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			problems := cfg.ExecutableProblems()
+			if tt.wantExe == "" {
+				if len(problems) != 0 {
+					t.Fatalf("ExecutableProblems = %v, want none", problems)
+				}
+				return
+			}
+			if len(problems) != 1 {
+				t.Fatalf("ExecutableProblems = %v, want exactly one problem", problems)
+			}
+			if !strings.Contains(problems[0], "profile p") || !strings.Contains(problems[0], strconv.Quote(tt.wantExe)) {
+				t.Fatalf("problem = %q, want it to name profile p and executable %q", problems[0], tt.wantExe)
+			}
+		})
 	}
 }
 

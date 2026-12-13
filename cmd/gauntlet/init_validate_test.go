@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -28,6 +29,15 @@ func read(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// fakeExePath writes a stand-in profile executable and returns its path.
+// Validate only checks that the file exists, so its content is never run.
+func fakeExePath(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "fake-exe")
+	write(t, path, "")
+	return path
 }
 
 func TestInitScaffoldsAConfigAndGitignore(t *testing.T) {
@@ -80,11 +90,12 @@ func TestInitKeepsExistingFiles(t *testing.T) {
 func TestValidateRejectsAProfileThatWidensABudget(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
+	exe := fakeExePath(t, dir)
 	write(t, "gauntlet.yaml", `schema: 1
 profiles:
   - name: wide
     agent: fake
-    command: 'fake {{prompt_file}}'
+    command: '"`+exe+`" {{prompt_file}}'
     budgets:
       wall_time: 20m
 `)
@@ -116,11 +127,12 @@ budgets:
 func TestValidateScopesToANamedSuite(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
+	exe := fakeExePath(t, dir)
 	write(t, "gauntlet.yaml", `schema: 1
 profiles:
   - name: fake
     agent: fake
-    command: 'fake {{prompt_file}}'
+    command: '"`+exe+`" {{prompt_file}}'
 `)
 	valid := `schema: 1
 id: task
@@ -156,6 +168,73 @@ budgets:
 	}
 }
 
+func TestValidateReportsMissingProfileExecutable(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	missing := filepath.Join(dir, "no-such-exe")
+	write(t, "gauntlet.yaml", `schema: 1
+profiles:
+  - name: gone
+    agent: fake
+    command: '"`+missing+`" {{prompt_file}}'
+`)
+	write(t, "suites/smoke/task.yaml", `schema: 1
+id: task
+repo: `+dir+`
+commit: `+strings.Repeat("a", 40)+`
+prompt: "do it"
+success:
+  command: "exit 1"
+  timeout: 30s
+budgets:
+  wall_time: 10m
+`)
+
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"validate"}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("validate exit = %d, want 1; stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "profile gone") || !strings.Contains(errOut.String(), strconv.Quote(missing)) {
+		t.Errorf("stderr = %q, want a problem naming profile gone and %q", errOut.String(), missing)
+	}
+	if !strings.Contains(out.String(), "1 problem(s)") {
+		t.Errorf("stdout = %q", out.String())
+	}
+}
+
+func TestValidateAcceptsExistingProfileExecutable(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	exe := fakeExePath(t, dir)
+	write(t, "gauntlet.yaml", `schema: 1
+profiles:
+  - name: fake
+    agent: fake
+    command: '"`+exe+`" {{prompt_file}}'
+`)
+	write(t, "suites/smoke/task.yaml", `schema: 1
+id: task
+repo: `+dir+`
+commit: `+strings.Repeat("a", 40)+`
+prompt: "do it"
+success:
+  command: "exit 1"
+  timeout: 30s
+budgets:
+  wall_time: 10m
+`)
+
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"validate"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("validate exit = %d, want 0; stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "0 problem(s)") {
+		t.Errorf("stdout = %q", out.String())
+	}
+}
+
 func TestValidateDeepRejectsAGiveAwayTask(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -175,11 +254,12 @@ func TestValidateDeepRejectsAGiveAwayTask(t *testing.T) {
 	}
 	commit := strings.TrimSpace(string(mustRun(t, repo, "git", "rev-parse", "HEAD")))
 
+	exe := fakeExePath(t, dir)
 	write(t, "gauntlet.yaml", `schema: 1
 profiles:
   - name: fake
     agent: fake
-    command: 'fake {{prompt_file}}'
+    command: '"`+exe+`" {{prompt_file}}'
 `)
 	task := func(id, success string) string {
 		return `schema: 1

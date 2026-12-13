@@ -172,12 +172,13 @@ func TestServeMCPEndToEnd(t *testing.T) {
 	}
 
 	validate := c.call("tools/call", map[string]any{"name": "validate", "arguments": map[string]any{}})
-	text, isError := toolText(t, validate)
-	if isError {
-		t.Fatalf("validate failed: %s", text)
-	}
-	if !strings.Contains(text, "task(s)") || !strings.Contains(text, "0 problem(s)") {
-		t.Fatalf("validate output = %q, want a clean summary", text)
+	text, _ := toolText(t, validate)
+	// The repository profiles name machine-local executables (opencode on
+	// PATH, an absolute omp.exe path), which validate now reports when they
+	// are absent — as on a clean CI runner. This call checks the tool wiring
+	// and summary shape, not that this machine has every profile installed.
+	if !strings.Contains(text, "task(s) across") || !strings.Contains(text, "problem(s)") {
+		t.Fatalf("validate output = %q, want a summary", text)
 	}
 
 	unknown := c.callError("tools/call", map[string]any{"name": "nope"})

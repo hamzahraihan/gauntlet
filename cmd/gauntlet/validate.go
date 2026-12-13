@@ -20,7 +20,8 @@ import (
 )
 
 // cmdValidate checks every task and profile combination without running an
-// agent. A suite name scopes it to one suite; --deep additionally provisions a
+// agent, including that each profile's executable exists on this machine. A
+// suite name scopes it to one suite; --deep additionally provisions a
 // checkout and proves the task does not already pass, which is the one check
 // that needs a repository and network.
 func cmdValidate(args []string, stdout, stderr io.Writer) int {
@@ -61,7 +62,7 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	var problems []string
+	problems := cfg.ExecutableProblems()
 	tasks := 0
 	for _, name := range names {
 		s, err := suite.Load(suitesDir, name)
