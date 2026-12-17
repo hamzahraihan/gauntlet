@@ -3,7 +3,9 @@ package trace
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"regexp"
+	"sort"
 	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -143,9 +145,9 @@ func outcomeLevel(outcome model.Outcome) string {
 	}
 }
 
-// hostPathPatterns match absolute paths as they appear in trial reasons:
-// Windows drive paths (either separator), UNC paths, and Unix paths
-// following a separator. Windows and UNC forms run first so a drive
+// hostPathPatterns match absolute paths without spaces, as they appear in
+// trial reasons: Windows drive paths (either separator), UNC paths, and Unix
+// paths following a separator. Windows and UNC forms run first so a drive
 // path's colon is not consumed as a Unix-path separator.
 var hostPathPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`[A-Za-z]:[\\/][^\s"',;()\[\]]*`),
@@ -154,12 +156,118 @@ var hostPathPatterns = []*regexp.Regexp{
 
 var unixPathPattern = regexp.MustCompile(`(^|[\s:;(\[])((?:/[^\s"',;:()\[\]]+)+)`)
 
-// redactHostPaths replaces absolute host paths in s with <path>.
+// redactHostPaths replaces absolute host paths in s with <path>. Paths under
+// a known host root are redacted first, so a path containing spaces (a user
+// profile, a program directory) is removed whole instead of leaving its
+// post-space fragments behind. The patterns then catch the rest.
 func redactHostPaths(s string) string {
+	s = redactRootedPaths(s, hostRoots())
 	for _, pattern := range hostPathPatterns {
 		s = pattern.ReplaceAllString(s, "<path>")
 	}
 	return unixPathPattern.ReplaceAllString(s, "${1}<path>")
+}
+
+// hostRoots lists the absolute prefixes host paths in trial reasons normally
+// start with: the home, working and temp directories plus the platform's
+// well-known data and install roots. Longest first, so a nested root wins
+// over its parent.
+func hostRoots() []string {
+	var roots []string
+	add := func(p string) {
+		if p != "" && p != "/" {
+			roots = append(roots, p)
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		add(home)
+	}
+	if wd, err := os.Getwd(); err == nil {
+		add(wd)
+	}
+	add(os.TempDir())
+	for _, key := range []string{
+		"USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+		"PROGRAMFILES", "PROGRAMFILES(X86)", "SYSTEMROOT", "TMP", "TEMP",
+	} {
+		add(os.Getenv(key))
+	}
+	sort.Slice(roots, func(i, j int) bool { return len(roots[i]) > len(roots[j]) })
+	return roots
+}
+
+// redactRootedPaths replaces every path that starts with one of roots. A path
+// may contain spaces, so a space stays inside it only while the following
+// token still looks like a path segment (see continuesPath).
+func redactRootedPaths(s string, roots []string) string {
+	for _, root := range roots {
+		for {
+			i := indexRoot(s, root)
+			if i < 0 {
+				break
+			}
+			end := consumePath(s, i+len(root))
+			s = s[:i] + "<path>" + s[end:]
+		}
+	}
+	return s
+}
+
+// indexRoot finds root in s ignoring case: Windows paths are
+// case-insensitive and a reason may echo them in any case.
+func indexRoot(s, root string) int {
+	for i := 0; i+len(root) <= len(s); i++ {
+		if strings.EqualFold(s[i:i+len(root)], root) {
+			return i
+		}
+	}
+	return -1
+}
+
+// pathDelimiters end a path wherever they appear: quotes, list punctuation
+// and line breaks. Space is not here because path segments may contain it.
+const pathDelimiters = `"',;()[]<>|` + "\r\n\t"
+
+// consumePath returns the end of the path that starts at i: everything up to
+// a delimiter, with spaces kept only when the next token continues the path.
+func consumePath(s string, i int) int {
+	for i < len(s) {
+		c := s[i]
+		switch {
+		case strings.IndexByte(pathDelimiters, c) >= 0:
+			return i
+		case c == ' ':
+			j := i + 1
+			for j < len(s) && s[j] == ' ' {
+				j++
+			}
+			if j >= len(s) || strings.IndexByte(pathDelimiters, s[j]) >= 0 || !continuesPath(s, i, j) {
+				return i
+			}
+			i = j
+		default:
+			i++
+		}
+	}
+	return i
+}
+
+// continuesPath reports whether the token at j belongs to the path that
+// started before the space at i: the path ended a segment with a separator,
+// or the token itself contains one.
+func continuesPath(s string, i, j int) bool {
+	if i > 0 && (s[i-1] == '\\' || s[i-1] == '/') {
+		return true
+	}
+	for k := j; k < len(s); k++ {
+		if s[k] == ' ' || strings.IndexByte(pathDelimiters, s[k]) >= 0 {
+			return false
+		}
+		if s[k] == '\\' || s[k] == '/' {
+			return true
+		}
+	}
+	return false
 }
 
 // jsonString marshals the small summary structs above without HTML

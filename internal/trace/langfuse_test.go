@@ -199,3 +199,46 @@ func TestTrialAttributesRedactsHostPathsFromReason(t *testing.T) {
 		}
 	}
 }
+
+// A host path can contain spaces (a user profile such as
+// "C:\Users\Asep Saepuloh"). Splitting on whitespace redacted only the part
+// before the first space and left the rest of the path in the exported value.
+func TestRedactRootedPathsKeepsSpaceContainingPathsWhole(t *testing.T) {
+	roots := []string{`C:\Users\Asep Saepuloh`, `/home/asep saepuloh`}
+	cases := []struct{ name, in, want string }{
+		{
+			name: "windows root with trailing fragment",
+			in:   `see C:\Users\Asep Saepuloh\... Last\runs\setup.log now`,
+			want: `see <path> now`,
+		},
+		{
+			name: "unix root",
+			in:   `see /home/asep saepuloh/runs/setup.log now`,
+			want: `see <path> now`,
+		},
+		{
+			name: "plain text is unchanged",
+			in:   `success command exited 1`,
+			want: `success command exited 1`,
+		},
+		{
+			name: "prose after the root survives",
+			in:   `home is C:\Users\Asep Saepuloh today`,
+			want: `home is <path> today`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := redactRootedPaths(tc.in, roots); got != tc.want {
+				t.Errorf("redactRootedPaths(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRedactHostPathsLeavesPlainText(t *testing.T) {
+	const in = "success command exited 1 after 2s"
+	if got := redactHostPaths(in); got != in {
+		t.Errorf("redactHostPaths(%q) = %q, want unchanged", in, got)
+	}
+}
