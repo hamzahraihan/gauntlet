@@ -109,3 +109,27 @@ func TestRenderBuildsATree(t *testing.T) {
 		t.Fatalf("Render(nil) = %q, want empty", got)
 	}
 }
+
+// A tampered trial's reason embeds agent-controlled protected paths, and the
+// tree goes straight to the operator's terminal. Escape sequences and C0/C1
+// control bytes must be stripped, while the readable text survives.
+func TestRenderStripsControlSequencesFromSpanText(t *testing.T) {
+	spans := []model.Span{{
+		SpanID: "a",
+		Name:   "trial",
+		Attributes: map[string]string{
+			"reason": "changed protected path(s): \x1b[31m_test.go\x1b[0m",
+			"c1":     "csi\u009b31m",
+			"bell":   "ding\x07",
+		},
+	}}
+	got := Render(spans)
+	for _, bad := range []rune{0x1b, 0x07, 0x9b} {
+		if strings.ContainsRune(got, bad) {
+			t.Errorf("Render output contains control character %#U: %q", bad, got)
+		}
+	}
+	if !strings.Contains(got, "changed protected path(s): _test.go") {
+		t.Errorf("Render lost the readable text: %q", got)
+	}
+}

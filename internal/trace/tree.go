@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hamzahraihan/gauntlet/internal/model"
 )
@@ -80,6 +81,60 @@ func spanLine(s model.Span) string {
 	sort.Strings(keys)
 	for _, k := range keys {
 		fmt.Fprintf(&b, "  %s=%s", k, s.Attributes[k])
+	}
+	// Names, statuses and attribute values are agent-controlled (a tampered
+	// trial's reason embeds protected file names), so strip terminal control
+	// sequences before the line reaches the operator's terminal.
+	return sanitizeText(b.String())
+}
+
+// sanitizeText strips ANSI escape sequences and C0/C1 control characters
+// (except newline and tab) from untrusted span text. It mirrors the TUI's
+// sanitizeText so `gauntlet trace` output cannot drive the terminal. Plain
+// text passes through unchanged.
+func sanitizeText(s string) string {
+	s = strings.ToValidUTF8(s, "")
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c == 0x1b {
+			if i+1 >= len(s) {
+				break
+			}
+			switch s[i+1] {
+			case '[': // CSI: consume up to and including the final byte.
+				j := i + 2
+				for j < len(s) && !(s[j] >= 0x40 && s[j] <= 0x7e) {
+					j++
+				}
+				i = j + 1
+			case ']': // OSC: consume up to BEL or ESC \.
+				j := i + 2
+				for j < len(s) {
+					if s[j] == 0x07 {
+						j++
+						break
+					}
+					if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
+						j += 2
+						break
+					}
+					j++
+				}
+				i = j
+			default: // Two-character escape.
+				i += 2
+			}
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			i += size
+			continue
+		}
+		b.WriteString(s[i : i+size])
+		i += size
 	}
 	return b.String()
 }
