@@ -5,6 +5,7 @@ import (
 	"context"
 	"flag"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -79,6 +80,33 @@ budgets:
 	}
 	if !strings.Contains(errOut.String(), "--sandbox-net proxy needs agentbox") {
 		t.Errorf("stderr = %q", errOut.String())
+	}
+}
+
+func TestDashboardHostsWarnsOffLoopback(t *testing.T) {
+	cases := []struct {
+		addr       string
+		wantWarn   bool
+		wantHost   string
+		unwantHost string
+	}{
+		{"127.0.0.1:8080", false, "127.0.0.1", "*"},
+		{"localhost:8080", false, "localhost", "*"},
+		{"192.168.1.5:8080", true, "192.168.1.5", ""},
+		{"0.0.0.0:8080", true, "*", ""},
+	}
+	for _, c := range cases {
+		var errOut bytes.Buffer
+		hosts := dashboardHosts(c.addr, &errOut)
+		if got := strings.Contains(errOut.String(), "not loopback"); got != c.wantWarn {
+			t.Errorf("dashboardHosts(%q) warning = %v, want %v; stderr = %q", c.addr, got, c.wantWarn, errOut.String())
+		}
+		if !slices.Contains(hosts, c.wantHost) {
+			t.Errorf("dashboardHosts(%q) = %v, want it to contain %q", c.addr, hosts, c.wantHost)
+		}
+		if c.unwantHost != "" && slices.Contains(hosts, c.unwantHost) {
+			t.Errorf("dashboardHosts(%q) = %v, should not contain %q", c.addr, hosts, c.unwantHost)
+		}
 	}
 }
 

@@ -36,16 +36,32 @@ type Runs interface {
 // Options configure a dashboard handler.
 type Options struct {
 	// Limit caps how many runs a page or the API returns, newest first.
-	// Zero or less means 20.
+	// Zero or less means 20; values above maxLimit are clamped.
 	Limit int
 	// Suite, when set, only includes runs from that suite.
 	Suite string
+	// Token is the session token every request must present, as ?token= or
+	// the cookie it sets. New rejects every request when it is empty, so a
+	// caller can never serve the dashboard unauthenticated by accident.
+	Token string
+	// Hosts is the Host-header allowlist. Empty allows only loopback names
+	// (127.0.0.1, localhost, ::1); "*" allows any host. A non-loopback
+	// listener needs its own name here.
+	Hosts []string
 }
 
-// New returns the read-only dashboard handler.
+// maxLimit bounds ?limit=, so a crafted query cannot make the dashboard
+// allocate an enormous slice.
+const maxLimit = 200
+
+// New returns the read-only dashboard handler, guarded by the Host, origin
+// and session-token checks described on Options.
 func New(runs Runs, opts Options) http.Handler {
 	if opts.Limit <= 0 {
 		opts.Limit = 20
+	}
+	if opts.Limit > maxLimit {
+		opts.Limit = maxLimit
 	}
 	h := &handler{runs: runs, opts: opts}
 	mux := http.NewServeMux()
@@ -58,7 +74,7 @@ func New(runs Runs, opts Options) http.Handler {
 	mux.HandleFunc("GET /trends", h.trendsPage)
 	mux.HandleFunc("GET /api/runs", h.api)
 	mux.HandleFunc("GET /api/runs/{id}", h.apiRun)
-	return mux
+	return guard(mux, opts)
 }
 
 type handler struct {
@@ -72,7 +88,7 @@ func (h *handler) recent(ctx context.Context, opts Options) ([]model.RunResult, 
 	if err != nil {
 		return nil, err
 	}
-	results := make([]model.RunResult, 0, opts.Limit)
+	results := make([]model.RunResult, 0, min(opts.Limit, len(ids)))
 	for i := len(ids) - 1; i >= 0 && len(results) < opts.Limit; i-- {
 		res, err := h.runs.Load(ctx, ids[i])
 		if err != nil {
@@ -99,7 +115,7 @@ func (h *handler) options(r *http.Request) (Options, error) {
 		if err != nil || n < 1 {
 			return Options{}, errors.New("limit must be a positive integer")
 		}
-		opts.Limit = n
+		opts.Limit = min(n, maxLimit)
 	}
 	return opts, nil
 }

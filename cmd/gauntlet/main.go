@@ -4,12 +4,14 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -572,10 +574,18 @@ func cmdDashboard(args []string, stdout, stderr io.Writer) int {
 	}
 	defer st.Close()
 
-	fmt.Fprintf(stdout, "dashboard: serving on http://%s\n", *addr)
+	hosts := dashboardHosts(*addr, stderr)
+	var tokenBytes [32]byte
+	if _, err := rand.Read(tokenBytes[:]); err != nil {
+		fmt.Fprintf(stderr, "dashboard: %v\n", err)
+		return 1
+	}
+	token := hex.EncodeToString(tokenBytes[:])
+
+	fmt.Fprintf(stdout, "dashboard: serving on http://%s/?token=%s\n", *addr, token)
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           dashboard.New(st, dashboard.Options{Limit: *limit, Suite: *suiteName}),
+		Handler:           dashboard.New(st, dashboard.Options{Limit: *limit, Suite: *suiteName, Token: token, Hosts: hosts}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -583,6 +593,31 @@ func cmdDashboard(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// dashboardHosts returns the Host-header allowlist for a listen address and
+// warns when that address is reachable from outside the machine.
+func dashboardHosts(addr string, stderr io.Writer) []string {
+	hosts := []string{"127.0.0.1", "localhost", "::1"}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		fmt.Fprintf(stderr, "dashboard: warning: cannot parse %q as host:port; accepting any Host header\n", addr)
+		return append(hosts, "*")
+	}
+	if host == "localhost" {
+		return hosts
+	}
+	ip := net.ParseIP(host)
+	if ip != nil && ip.IsLoopback() {
+		return hosts
+	}
+	fmt.Fprintf(stderr, "dashboard: warning: %s is not loopback; the dashboard is reachable from the network\n", addr)
+	if host == "" || (ip != nil && ip.IsUnspecified()) {
+		// A wildcard bind answers to any name, so the Host allowlist cannot
+		// narrow it; the session token remains the access control.
+		return append(hosts, "*")
+	}
+	return append(hosts, host)
 }
 
 // cmdTrace prints a run's recorded spans as an indented tree.

@@ -76,15 +76,26 @@ func newFake() *fakeRuns {
 	return f
 }
 
+const testToken = "test-token"
+
+// newTestHandler builds a dashboard with the token the test helpers send.
+func newTestHandler(f *fakeRuns, opts Options) http.Handler {
+	opts.Token = testToken
+	return New(f, opts)
+}
+
 func get(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {
 	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Host = "127.0.0.1:8080"
+	req.AddCookie(&http.Cookie{Name: tokenCookie, Value: testToken})
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	h.ServeHTTP(rec, req)
 	return rec
 }
 
 func TestIndexShowsNewestRunsFirstAndHonorsLimit(t *testing.T) {
-	h := New(newFake(), Options{Limit: 2})
+	h := newTestHandler(newFake(), Options{Limit: 2})
 	rec := get(t, h, "/")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET / = %d, want 200", rec.Code)
@@ -109,7 +120,7 @@ func TestIndexShowsNewestRunsFirstAndHonorsLimit(t *testing.T) {
 }
 
 func TestIndexFiltersBySuite(t *testing.T) {
-	h := New(newFake(), Options{Suite: "fixtures"})
+	h := newTestHandler(newFake(), Options{Suite: "fixtures"})
 	body := get(t, h, "/").Body.String()
 	if strings.Contains(body, "20261203T000000-cccccc") {
 		t.Error("index should skip runs from another suite")
@@ -120,7 +131,7 @@ func TestIndexFiltersBySuite(t *testing.T) {
 }
 
 func TestIndexQueryOverridesFilters(t *testing.T) {
-	h := New(newFake(), Options{})
+	h := newTestHandler(newFake(), Options{})
 	body := get(t, h, "/?suite=public&limit=5").Body.String()
 	if strings.Contains(body, "20261202T000000-bbbbbb") {
 		t.Error("suite query should drop runs from other suites")
@@ -142,7 +153,7 @@ func TestIndexQueryOverridesFilters(t *testing.T) {
 }
 
 func TestAPIQueryOverridesFilters(t *testing.T) {
-	h := New(newFake(), Options{})
+	h := newTestHandler(newFake(), Options{})
 	rec := get(t, h, "/api/runs?suite=fixtures")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/runs?suite=fixtures = %d, want 200", rec.Code)
@@ -157,7 +168,7 @@ func TestAPIQueryOverridesFilters(t *testing.T) {
 }
 
 func TestRunPageAndNotFound(t *testing.T) {
-	h := New(newFake(), Options{})
+	h := newTestHandler(newFake(), Options{})
 	rec := get(t, h, "/run/20261202T000000-bbbbbb")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET run page = %d, want 200", rec.Code)
@@ -175,7 +186,7 @@ func TestRunPageAndNotFound(t *testing.T) {
 }
 
 func TestTracePageAndNotFound(t *testing.T) {
-	h := New(newFake(), Options{})
+	h := newTestHandler(newFake(), Options{})
 	rec := get(t, h, "/run/20261202T000000-bbbbbb/trace")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET trace page = %d, want 200", rec.Code)
@@ -196,7 +207,7 @@ func TestTracePageAndNotFound(t *testing.T) {
 }
 
 func TestAPIListRunsAsJSON(t *testing.T) {
-	h := New(newFake(), Options{})
+	h := newTestHandler(newFake(), Options{})
 	rec := get(t, h, "/api/runs")
 	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
 		t.Errorf("Content-Type = %q, want application/json", ct)
@@ -214,7 +225,7 @@ func TestAPIListRunsAsJSON(t *testing.T) {
 }
 
 func TestAPIOneRunAsJSON(t *testing.T) {
-	h := New(newFake(), Options{})
+	h := newTestHandler(newFake(), Options{})
 	rec := get(t, h, "/api/runs/20261202T000000-bbbbbb")
 	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
 		t.Errorf("Content-Type = %q, want application/json", ct)
@@ -233,16 +244,105 @@ func TestAPIOneRunAsJSON(t *testing.T) {
 }
 
 func TestMethodNotAllowed(t *testing.T) {
-	h := New(newFake(), Options{})
+	h := newTestHandler(newFake(), Options{})
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.Host = "127.0.0.1:8080"
+	req.AddCookie(&http.Cookie{Name: tokenCookie, Value: testToken})
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", nil))
+	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("POST / = %d, want 405", rec.Code)
 	}
 }
 
+func TestGuardRejectsForeignHost(t *testing.T) {
+	h := newTestHandler(newFake(), Options{})
+	req := httptest.NewRequest(http.MethodGet, "/api/runs", nil)
+	req.Host = "evil.example"
+	req.AddCookie(&http.Cookie{Name: tokenCookie, Value: testToken})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("GET with foreign Host = %d, want 403", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "20261203T000000-cccccc") {
+		t.Error("foreign Host leaked run data")
+	}
+}
+
+func TestGuardRejectsMissingOrWrongToken(t *testing.T) {
+	h := newTestHandler(newFake(), Options{})
+	for _, c := range []struct {
+		name  string
+		path  string
+		token string
+	}{
+		{"missing", "/", ""},
+		{"wrong query token", "/?token=nope", ""},
+		{"wrong cookie", "/", "nope"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, c.path, nil)
+		req.Host = "127.0.0.1:8080"
+		if c.token != "" {
+			req.AddCookie(&http.Cookie{Name: tokenCookie, Value: c.token})
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s: status = %d, want 401", c.name, rec.Code)
+		}
+	}
+}
+
+func TestGuardQueryTokenWorksAndSetsCookie(t *testing.T) {
+	h := newTestHandler(newFake(), Options{})
+	req := httptest.NewRequest(http.MethodGet, "/?token="+testToken, nil)
+	req.Host = "127.0.0.1:8080"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET with the session token = %d, want 200", rec.Code)
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != tokenCookie || cookies[0].Value != testToken || !cookies[0].HttpOnly {
+		t.Errorf("cookies = %v, want one HttpOnly %s session cookie", cookies, tokenCookie)
+	}
+}
+
+func TestGuardRejectsCrossSiteBrowserRequest(t *testing.T) {
+	h := newTestHandler(newFake(), Options{})
+	req := httptest.NewRequest(http.MethodGet, "/?token="+testToken, nil)
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Origin", "http://evil.example")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site GET = %d, want 403", rec.Code)
+	}
+}
+
+func TestHugeLimitIsClamped(t *testing.T) {
+	h := &handler{runs: newFake(), opts: Options{Limit: 20}}
+	req := httptest.NewRequest(http.MethodGet, "/?limit=100000000", nil)
+	opts, err := h.options(req)
+	if err != nil {
+		t.Fatalf("options: %v", err)
+	}
+	if opts.Limit != maxLimit {
+		t.Errorf("limit = %d, want it clamped to %d", opts.Limit, maxLimit)
+	}
+	results, err := h.recent(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("recent: %v", err)
+	}
+	if len(results) != 3 {
+		t.Errorf("recent returned %d runs, want the 3 stored runs", len(results))
+	}
+}
+
 func TestComparePage(t *testing.T) {
-	h := New(newFake(), Options{})
+	h := newTestHandler(newFake(), Options{})
 	rec := get(t, h, "/compare?a=20261203T000000-cccccc&b=20261202T000000-bbbbbb")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET compare = %d, want 200", rec.Code)
@@ -264,7 +364,7 @@ func TestComparePage(t *testing.T) {
 }
 
 func TestComparePageDefaultsToNewestTwo(t *testing.T) {
-	h := New(newFake(), Options{})
+	h := newTestHandler(newFake(), Options{})
 	body := get(t, h, "/compare").Body.String()
 	for _, want := range []string{"20261203T000000-cccccc", "20261202T000000-bbbbbb"} {
 		if !strings.Contains(body, want) {
@@ -274,7 +374,7 @@ func TestComparePageDefaultsToNewestTwo(t *testing.T) {
 }
 
 func TestMatrixPage(t *testing.T) {
-	h := New(newFake(), Options{})
+	h := newTestHandler(newFake(), Options{})
 	rec := get(t, h, "/matrix?run=20261202T000000-bbbbbb")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET matrix = %d, want 200", rec.Code)
@@ -306,7 +406,7 @@ func TestMatrixPage(t *testing.T) {
 }
 
 func TestMatrixPageDefaultsToNewestRun(t *testing.T) {
-	h := New(newFake(), Options{})
+	h := newTestHandler(newFake(), Options{})
 	body := get(t, h, "/matrix").Body.String()
 	if !strings.Contains(body, "20261203T000000-cccccc") {
 		t.Errorf("default matrix should show the newest run, got:\n%s", body)
@@ -321,7 +421,7 @@ func TestMatrixPageDefaultsToNewestRun(t *testing.T) {
 		t.Error("suite-filtered matrix should show the newest fixtures run")
 	}
 
-	empty := New(&fakeRuns{}, Options{})
+	empty := newTestHandler(&fakeRuns{}, Options{})
 	if rec := get(t, empty, "/matrix"); !strings.Contains(rec.Body.String(), "No runs recorded yet.") {
 		t.Error("matrix with no runs should say so")
 	}
@@ -363,7 +463,7 @@ func newBaselineFake() *fakeRuns {
 }
 
 func TestBaselinePageShowsRegressionAgainstStoredBaseline(t *testing.T) {
-	h := New(newBaselineFake(), Options{})
+	h := newTestHandler(newBaselineFake(), Options{})
 	rec := get(t, h, "/baseline?suite=fixtures")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET baseline = %d, want 200", rec.Code)
@@ -388,7 +488,7 @@ func TestBaselinePageShowsRegressionAgainstStoredBaseline(t *testing.T) {
 }
 
 func TestBaselinePageWithoutBaselineOrRuns(t *testing.T) {
-	h := New(newFake(), Options{})
+	h := newTestHandler(newFake(), Options{})
 	body := get(t, h, "/baseline?suite=fixtures").Body.String()
 	if !strings.Contains(body, "No baseline set for suite") {
 		t.Errorf("baseline page should say when no baseline is set:\n%s", body)
@@ -396,7 +496,7 @@ func TestBaselinePageWithoutBaselineOrRuns(t *testing.T) {
 	if body := get(t, h, "/baseline?suite=nope").Body.String(); !strings.Contains(body, "No runs match.") {
 		t.Error("baseline page for an unknown suite should say no runs match")
 	}
-	empty := New(&fakeRuns{}, Options{})
+	empty := newTestHandler(&fakeRuns{}, Options{})
 	if rec := get(t, empty, "/baseline"); !strings.Contains(rec.Body.String(), "No runs recorded yet.") {
 		t.Error("baseline with no runs should say so")
 	}
@@ -429,7 +529,7 @@ func newTrendFake() *fakeRuns {
 }
 
 func TestTrendsPageShowsCellHistory(t *testing.T) {
-	h := New(newTrendFake(), Options{})
+	h := newTestHandler(newTrendFake(), Options{})
 	rec := get(t, h, "/trends?suite=fixtures")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("trends status = %d, want 200", rec.Code)
@@ -463,11 +563,11 @@ func TestTrendsPageShowsCellHistory(t *testing.T) {
 }
 
 func TestTrendsPageWithoutRuns(t *testing.T) {
-	h := New(newTrendFake(), Options{})
+	h := newTestHandler(newTrendFake(), Options{})
 	if body := get(t, h, "/trends?suite=nope").Body.String(); !strings.Contains(body, "No runs match.") {
 		t.Error("trends for an unknown suite should say no runs match")
 	}
-	empty := New(&fakeRuns{}, Options{})
+	empty := newTestHandler(&fakeRuns{}, Options{})
 	if body := get(t, empty, "/trends").Body.String(); !strings.Contains(body, "No runs recorded yet.") {
 		t.Error("trends with no runs should say so")
 	}
