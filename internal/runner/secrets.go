@@ -132,27 +132,35 @@ func secretPath(checkout, file string) (string, error) {
 }
 
 // writeSecret writes body as a private regular file at path. It never follows
-// a symlink: neither a file nor a parent directory the repository or the agent
-// made a symlink may redirect the credential outside the checkout.
+// a symlink out of the checkout: every operation goes through an os.Root
+// opened on root, which resolves each component beneath that handle and
+// refuses to leave it. A parent directory swapped for a symlink between a
+// check and the write therefore cannot redirect the credential, and a symlink
+// at path is replaced rather than written through.
 func writeSecret(path, root string, body []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("resolves outside the checkout")
+	}
+	r, err := os.OpenRoot(root)
+	if err != nil {
 		return err
 	}
-	if err := checkInside(root, dir); err != nil {
+	defer r.Close()
+	if err := r.MkdirAll(filepath.Dir(rel), 0o700); err != nil {
 		return err
 	}
 	// os.WriteFile would follow a symlink at path.
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if err := r.Remove(rel); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := r.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	if _, err := f.Write(body); err != nil {
 		f.Close()
-		_ = os.Remove(path)
+		_ = r.Remove(rel)
 		return err
 	}
 	return f.Close()
