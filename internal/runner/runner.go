@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -125,6 +126,14 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 	if in.OnCheckout != nil {
 		in.OnCheckout(checkout)
 	}
+	// Pin the repository the checkout really belongs to before the agent can
+	// rewrite its .git entry. Every later git command uses this directory.
+	pinned, err := scorer.Pin(ctx, in.Source, checkout.Path)
+	if err != nil {
+		t.Outcome = model.NotRun
+		t.Reason = fmt.Sprintf("pin checkout: %v", err)
+		return t, nil
+	}
 
 	// 2. Prompt, written outside the checkout so it never shows up in a diff.
 	promptPath := filepath.Join(in.LogDir, "prompt.txt")
@@ -173,11 +182,22 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 
 	// 5. Snapshot after setup: dependency installs and generated files are not
 	// the agent's work.
-	setupTree, err := scorer.Snapshot(ctx, checkout.Path, in.Task.Commit)
+	setupTree, err := pinned.Snapshot(ctx, in.Task.Commit)
 	if err != nil {
 		t.Outcome = model.NotRun
 		t.Reason = fmt.Sprintf("snapshot after setup: %v", err)
 		return t, nil
+	}
+	// Protected paths are recorded from the filesystem, so a later rewrite of
+	// .gitignore or .git/info/exclude cannot hide one from the comparison.
+	var setupProtected scorer.ProtectedState
+	if !in.Task.AllowTestEdits {
+		setupProtected, err = scorer.CaptureProtected(checkout.Path, in.Task.Protected)
+		if err != nil {
+			t.Outcome = model.NotRun
+			t.Reason = fmt.Sprintf("protected state after setup: %v", err)
+			return t, nil
+		}
 	}
 
 	// 6. Agent, confined by the selected sandbox.
@@ -205,20 +225,25 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 	if agentRes.TimedOut {
 		// The diff still gets captured and scored: a timeout must not hide how
 		// far the agent got.
-		_ = measure(ctx, in, checkout.Path, t, setupTree)
+		_ = measure(ctx, in, pinned, t, setupTree, setupProtected)
 		t.Outcome = model.Timeout
 		t.Reason = fmt.Sprintf("agent exceeded %s; see %s", budget, agentStep.LogPath)
 		return t, nil
 	}
 	if len(agentRes.Limits) > 0 {
-		_ = measure(ctx, in, checkout.Path, t, setupTree)
+		_ = measure(ctx, in, pinned, t, setupTree, setupProtected)
 		t.Outcome = model.BudgetExceeded
 		t.Reason = fmt.Sprintf("sandbox limit hit: %s; see %s", strings.Join(agentRes.Limits, ", "), agentStep.LogPath)
 		return t, nil
 	}
 
-	if err := measure(ctx, in, checkout.Path, t, setupTree); err != nil {
-		t.Outcome = model.NotRun
+	if err := measure(ctx, in, pinned, t, setupTree, setupProtected); err != nil {
+		// The agent has already run and may have changed the checkout, so this
+		// is not a trial that never started: scoring it not_run would drop it
+		// from the pass-rate denominator exactly when its work is
+		// unverifiable (for example an agent that deleted the worktree's .git
+		// link). It is a failure, never a pass.
+		t.Outcome = model.Failed
 		t.Reason = fmt.Sprintf("measure: %v", err)
 		return t, nil
 	}
@@ -336,18 +361,41 @@ func recordStep(
 	return step, res, nil
 }
 
-func measure(ctx context.Context, in Input, dir string, t *model.Trial, setupTree string) error {
-	finalTree, err := scorer.Snapshot(ctx, dir, in.Task.Commit)
+func measure(ctx context.Context, in Input, checkout scorer.Repo, t *model.Trial, setupTree string, setupProtected scorer.ProtectedState) error {
+	finalTree, err := checkout.Snapshot(ctx, in.Task.Commit)
 	if err != nil {
 		return err
 	}
-	diff, tampered, err := scorer.AgentWork(ctx, dir, setupTree, finalTree, in.Task.Protected)
+	diff, tampered, err := checkout.AgentWork(ctx, setupTree, finalTree, in.Task.Protected)
 	if err != nil {
 		return err
 	}
 	t.Diff = model.Diff{Files: diff.Files, Added: diff.Added, Removed: diff.Removed}
-	if !in.Task.AllowTestEdits {
-		t.Tampered = tampered
+	if err := os.WriteFile(filepath.Join(in.LogDir, "diff.patch"), []byte(diff.Patch), 0o600); err != nil {
+		return err
 	}
-	return os.WriteFile(filepath.Join(in.LogDir, "diff.patch"), []byte(diff.Patch), 0o600)
+	if !in.Task.AllowTestEdits {
+		finalProtected, err := scorer.CaptureProtected(checkout.Worktree, in.Task.Protected)
+		if err != nil {
+			return err
+		}
+		t.Tampered = mergePaths(tampered, setupProtected.Changed(finalProtected))
+	}
+	return nil
+}
+
+// mergePaths unions path lists, dropping duplicates, in sorted order.
+func mergePaths(lists ...[]string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, list := range lists {
+		for _, p := range list {
+			if !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }

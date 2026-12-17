@@ -33,6 +33,24 @@ func TestAggregatePassRateExcludesNotRun(t *testing.T) {
 	}
 }
 
+// A trial that ran but whose work could not be measured is a failure, not a
+// trial that never started: it must stay in the pass-rate denominator.
+func TestAggregateCountsMeasureFailureInDenominator(t *testing.T) {
+	unmeasured := trial("t", "p", model.Failed)
+	unmeasured.Reason = "measure: snapshot: fatal: not a git repository"
+	cells := Aggregate([]model.Trial{
+		trial("t", "p", model.Passed),
+		unmeasured,
+	})
+	c := cells[0]
+	if c.Ran != 2 || c.Passed != 1 || c.Failed != 1 {
+		t.Fatalf("counts = %+v, want the unmeasured trial counted as ran", c)
+	}
+	if math.Abs(c.PassRate-0.5) > 1e-9 {
+		t.Errorf("PassRate = %v, want 0.5", c.PassRate)
+	}
+}
+
 func TestAggregateWilsonInterval(t *testing.T) {
 	cells := Aggregate([]model.Trial{
 		trial("t", "p", model.Passed),

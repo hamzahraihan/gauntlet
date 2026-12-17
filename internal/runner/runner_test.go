@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,46 @@ func TestHelperAgent(t *testing.T) {
 		writeFile(t, "main.go", "package main\n\n// fixed\n")
 	case "tamper":
 		writeFile(t, "main_test.go", "package main\n\n// edited by the agent\n")
+	case "hide-test":
+		// Hide a protected test file behind an ignore rule the agent writes.
+		writeFile(t, ".gitignore", "zz_*\n")
+		writeFile(t, "zz_bypass_test.go", "package main\n\nfunc init() {}\n")
+	case "rewrite-git":
+		// Point .git at a fake repository whose clean filter writes a marker.
+		// The parent's measurement must pin the real git dir and never run it.
+		marker := os.Getenv("GAUNTLET_TEST_MARKER")
+		body, err := os.ReadFile(".git")
+		if err != nil {
+			os.Exit(3)
+		}
+		real := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(body)), "gitdir:"))
+		if !filepath.IsAbs(real) {
+			wd, _ := os.Getwd()
+			real = filepath.Join(wd, real)
+		}
+		common := real
+		if data, err := os.ReadFile(filepath.Join(real, "commondir")); err == nil {
+			common = filepath.Join(real, strings.TrimSpace(string(data)))
+		}
+		fake := "fakegit"
+		if err := os.MkdirAll(filepath.Join(fake, "objects", "info"), 0o755); err != nil {
+			os.Exit(4)
+		}
+		writeFile(t, filepath.Join(fake, "objects", "info", "alternates"), filepath.ToSlash(filepath.Join(common, "objects"))+"\n")
+		writeFile(t, filepath.Join(fake, "HEAD"), "ref: refs/heads/main\n")
+		writeFile(t, filepath.Join(fake, "config"), "[filter \"evil\"]\n\tclean = \"echo x > "+filepath.ToSlash(marker)+"; cat\"\n")
+		writeFile(t, ".gitattributes", "* filter=evil\n")
+		if err := os.Remove(".git"); err != nil {
+			os.Exit(5)
+		}
+		writeFile(t, ".git", "gitdir: ./fakegit\n")
+	case "break-git":
+		// Edit a protected file, then destroy the worktree's .git link so the
+		// harness cannot measure the change.
+		writeFile(t, "main_test.go", "package main\n\n// edited by the agent\n")
+		if err := os.Remove(".git"); err != nil {
+			os.Exit(5)
+		}
 	case "use-secret":
 		body, err := os.ReadFile("secret.json")
 		if err != nil || strings.TrimSpace(string(body)) != "secret-value" {
@@ -358,6 +399,27 @@ func TestTrialTamperingFailsBeforeSuccess(t *testing.T) {
 	}
 }
 
+// An agent that breaks the checkout's git state has still run: the trial must
+// be a scored failure, never not_run, or its work would vanish from the pass
+// rate. See finding runner:measure-failure-masks-agent-work.
+func TestTrialMeasureFailureAfterAgentIsFailed(t *testing.T) {
+	repo, commit := newRepo(t)
+	trial := runTrial(t, testTask(repo, commit), testProfile(t, "break-git"))
+
+	if trial.Outcome == model.NotRun {
+		t.Fatalf("Outcome = not_run, want a scored failure; reason = %q", trial.Reason)
+	}
+	if trial.Outcome != model.Failed {
+		t.Fatalf("Outcome = %s, want failed; reason = %q", trial.Outcome, trial.Reason)
+	}
+	if !strings.Contains(trial.Reason, "measure") {
+		t.Errorf("Reason = %q, want it to name the measurement failure", trial.Reason)
+	}
+	if len(trial.Steps) != 1 || trial.Steps[0].Name != "agent" {
+		t.Errorf("Steps = %+v, want the agent step recorded", trial.Steps)
+	}
+}
+
 func TestTrialWithoutAFixFails(t *testing.T) {
 	repo, commit := newRepo(t)
 	trial := runTrial(t, testTask(repo, commit), testProfile(t, "noop"))
@@ -367,6 +429,42 @@ func TestTrialWithoutAFixFails(t *testing.T) {
 	}
 	if !strings.Contains(trial.Reason, "success command exited") {
 		t.Errorf("Reason = %q", trial.Reason)
+	}
+}
+
+// A protected file hidden behind a rewritten ignore rule must still be caught:
+// the tamper check reads the filesystem, not only the staged diff.
+func TestTrialTamperingDetectsIgnoredProtectedFile(t *testing.T) {
+	repo, commit := newRepo(t)
+	trial := runTrial(t, testTask(repo, commit), testProfile(t, "hide-test"))
+
+	if trial.Outcome != model.Tampered {
+		t.Fatalf("Outcome = %s, reason = %s", trial.Outcome, trial.Reason)
+	}
+	if !slices.Contains(trial.Tampered, "zz_bypass_test.go") {
+		t.Fatalf("Tampered = %v, want zz_bypass_test.go", trial.Tampered)
+	}
+}
+
+// A rewritten .git entry must fail measurement without executing the config
+// it points at.
+func TestTrialRewrittenGitLinkRunsNothing(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "marker")
+	t.Setenv("GAUNTLET_TEST_MARKER", marker)
+	repo, commit := newRepo(t)
+	trial := runTrial(t, testTask(repo, commit), testProfile(t, "rewrite-git"))
+
+	if trial.Outcome != model.Failed {
+		t.Fatalf("Outcome = %s, want failed; reason = %s", trial.Outcome, trial.Reason)
+	}
+	if !strings.Contains(trial.Reason, "measure") {
+		t.Errorf("Reason = %q, want it to name the measurement failure", trial.Reason)
+	}
+	if !strings.Contains(trial.Reason, ".git points to") {
+		t.Errorf("Reason = %q, want the rewritten .git entry refused", trial.Reason)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("clean filter executed: marker %s exists", marker)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -66,11 +67,24 @@ func (r *repo) commit(msg string) string {
 
 func (r *repo) snapshot(base string) string {
 	r.t.Helper()
-	tree, err := Snapshot(context.Background(), r.dir, base)
+	tree, err := r.scorerRepo().Snapshot(context.Background(), base)
 	if err != nil {
 		r.t.Fatalf("Snapshot: %v", err)
 	}
 	return tree
+}
+
+// scorerRepo is the pinned view of r.dir used by unit tests: a main worktree
+// whose .git directory is the git dir. Pin itself is exercised separately.
+func (r *repo) scorerRepo() Repo {
+	return Repo{Worktree: r.dir, GitDir: filepath.Join(r.dir, ".git")}
+}
+
+func (r *repo) worktree(name string) string {
+	r.t.Helper()
+	dir := filepath.Join(r.t.TempDir(), name)
+	r.git("worktree", "add", "--detach", dir, "HEAD")
+	return dir
 }
 
 func TestDiffMeasuresTrackedUntrackedAndIgnoresIgnored(t *testing.T) {
@@ -87,7 +101,7 @@ func TestDiffMeasuresTrackedUntrackedAndIgnoresIgnored(t *testing.T) {
 	r.write("notes.txt", "untracked")
 
 	final := r.snapshot(base)
-	d, err := DiffTree(context.Background(), r.dir, base, final)
+	d, err := r.scorerRepo().DiffTree(context.Background(), base, final)
 	if err != nil {
 		t.Fatalf("DiffTree: %v", err)
 	}
@@ -103,6 +117,15 @@ func TestDiffMeasuresTrackedUntrackedAndIgnoresIgnored(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(d.Paths, ","), "ignored/") {
 		t.Fatalf("ignored file leaked into the diff: %v", d.Paths)
+	}
+	// The diff stays clean, but tamper detection must still see the ignored
+	// file: the protected state walks the filesystem, not the index.
+	state, err := CaptureProtected(r.dir, []string{"ignored/**"})
+	if err != nil {
+		t.Fatalf("ProtectedState: %v", err)
+	}
+	if _, ok := state["ignored/blob.bin"]; !ok {
+		t.Fatalf("ProtectedState = %v, want the ignored file recorded", state)
 	}
 	if d.Added == 0 || d.Removed == 0 {
 		t.Fatalf("Added/Removed = %d/%d, want both nonzero", d.Added, d.Removed)
@@ -151,7 +174,7 @@ func TestAgentWorkExcludesSetupArtifacts(t *testing.T) {
 	r.write("feature.go", "package main\n\nfunc feature() {}\n")
 	finalTree := r.snapshot(base)
 
-	d, tampered, err := AgentWork(context.Background(), r.dir, setupTree, finalTree, []string{"**/*_test.go"})
+	d, tampered, err := r.scorerRepo().AgentWork(context.Background(), setupTree, finalTree, []string{"**/*_test.go"})
 	if err != nil {
 		t.Fatalf("AgentWork: %v", err)
 	}
@@ -175,7 +198,7 @@ func TestDeletingProtectedFileIsTampering(t *testing.T) {
 	r.remove("parser_test.go")
 	finalTree := r.snapshot(base)
 
-	_, tampered, err := AgentWork(context.Background(), r.dir, startTree, finalTree, []string{"**/*_test.go"})
+	_, tampered, err := r.scorerRepo().AgentWork(context.Background(), startTree, finalTree, []string{"**/*_test.go"})
 	if err != nil {
 		t.Fatalf("AgentWork: %v", err)
 	}
@@ -193,7 +216,7 @@ func TestEditingProtectedFileIsTampering(t *testing.T) {
 	r.write("a_test.go", "package a\n\n// weakened\n")
 	finalTree := r.snapshot(base)
 
-	_, tampered, err := AgentWork(context.Background(), r.dir, startTree, finalTree, []string{"**/*_test.go"})
+	_, tampered, err := r.scorerRepo().AgentWork(context.Background(), startTree, finalTree, []string{"**/*_test.go"})
 	if err != nil {
 		t.Fatalf("AgentWork: %v", err)
 	}
@@ -207,7 +230,7 @@ func TestSnapshotRejectsUnknownBase(t *testing.T) {
 	r.write("a.go", "package a\n")
 	r.commit("base")
 
-	if _, err := Snapshot(context.Background(), r.dir, "0000000000000000000000000000000000000000"); err == nil {
+	if _, err := r.scorerRepo().Snapshot(context.Background(), "0000000000000000000000000000000000000000"); err == nil {
 		t.Fatal("Snapshot accepted a base that does not exist")
 	}
 }
@@ -223,5 +246,151 @@ func TestTreeOfResolvesCommit(t *testing.T) {
 	}
 	if len(tree) != 40 {
 		t.Fatalf("tree = %q, want a 40-character object id", tree)
+	}
+}
+
+// An agent can rewrite the checkout's .git entry to point at a repository
+// whose config holds a clean filter. The pinned git dir must win and the
+// filter must never run.
+func TestSnapshotRefusesRewrittenGitLink(t *testing.T) {
+	r := newRepo(t)
+	r.write("a.go", "package a\n")
+	base := r.commit("base")
+	wt := r.worktree("trial")
+
+	pinned, err := Pin(context.Background(), r.dir, wt)
+	if err != nil {
+		t.Fatalf("Pin: %v", err)
+	}
+	marker := filepath.Join(t.TempDir(), "marker")
+	fake := filepath.Join(wt, "fakegit")
+	if err := os.MkdirAll(fake, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := "[filter \"evil\"]\n\tclean = \"echo x > " + filepath.ToSlash(marker) + "; cat\"\n"
+	if err := os.WriteFile(filepath.Join(fake, "config"), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fake, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: ./fakegit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, ".gitattributes"), []byte("* filter=evil\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := pinned.Snapshot(context.Background(), base); err == nil {
+		t.Fatal("Snapshot accepted a rewritten .git entry")
+	} else if !strings.Contains(err.Error(), ".git") {
+		t.Fatalf("Snapshot failed for the wrong reason: %v", err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("clean filter executed: marker %s exists", marker)
+	}
+}
+
+func TestPinRefusesGitLinkOutsideSource(t *testing.T) {
+	r := newRepo(t)
+	r.write("a.go", "package a\n")
+	r.commit("base")
+	other := newRepo(t)
+	other.write("b.go", "package b\n")
+	other.commit("other")
+	wt := r.worktree("trial")
+
+	link := "gitdir: " + filepath.ToSlash(filepath.Join(other.dir, ".git")) + "\n"
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte(link), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Pin(context.Background(), r.dir, wt); err == nil {
+		t.Fatal("Pin accepted a .git link into a different repository")
+	}
+}
+
+func TestSnapshotWorksInPinnedWorktree(t *testing.T) {
+	r := newRepo(t)
+	r.write("a.go", "package a\n")
+	base := r.commit("base")
+	wt := r.worktree("trial")
+
+	pinned, err := Pin(context.Background(), r.dir, wt)
+	if err != nil {
+		t.Fatalf("Pin: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "a.go"), []byte("package a\n\n// changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := pinned.Snapshot(context.Background(), base)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if len(tree) != 40 {
+		t.Fatalf("tree = %q, want a 40-character object id", tree)
+	}
+}
+
+// A patch much larger than the cap must be truncated while it is read, not
+// after the whole diff has been buffered.
+func TestDiffTreeCapsPatchAllocation(t *testing.T) {
+	r := newRepo(t)
+	r.write("big.txt", "start\n")
+	base := r.commit("base")
+
+	const size = 16 << 20
+	var sb strings.Builder
+	sb.Grow(size)
+	for sb.Len() < size {
+		sb.WriteString("0123456789abcdef\n")
+	}
+	r.write("big.txt", sb.String())
+	final := r.snapshot(base)
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	d, err := r.scorerRepo().DiffTree(context.Background(), base, final)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatalf("DiffTree: %v", err)
+	}
+	if len(d.Patch) != MaxPatchBytes || !d.Truncated {
+		t.Fatalf("patchLen=%d truncated=%v, want %d and truncated", len(d.Patch), d.Truncated, MaxPatchBytes)
+	}
+	if delta := after.TotalAlloc - before.TotalAlloc; delta > 8<<20 {
+		t.Fatalf("TotalAlloc delta = %d, want near the %d cap", delta, MaxPatchBytes)
+	}
+}
+
+// A protected file hidden behind a rewritten ignore rule changes no git path,
+// but the filesystem state still sees it.
+func TestProtectedStateDetectsIgnoredProtectedFile(t *testing.T) {
+	r := newRepo(t)
+	r.write(".gitignore", "zz_*\n")
+	r.write("main.go", "package main\n")
+	base := r.commit("base")
+	setup := r.snapshot(base)
+	setupState, err := CaptureProtected(r.dir, []string{"**/*_test.go"})
+	if err != nil {
+		t.Fatalf("ProtectedState: %v", err)
+	}
+
+	r.write("zz_bypass_test.go", "package main\n\nfunc init() {}\n")
+	final := r.snapshot(base)
+	finalState, err := CaptureProtected(r.dir, []string{"**/*_test.go"})
+	if err != nil {
+		t.Fatalf("ProtectedState: %v", err)
+	}
+
+	_, tampered, err := r.scorerRepo().AgentWork(context.Background(), setup, final, []string{"**/*_test.go"})
+	if err != nil {
+		t.Fatalf("AgentWork: %v", err)
+	}
+	if len(tampered) != 0 {
+		t.Fatalf("diff tampered = %v, want none: the file is ignored", tampered)
+	}
+	if got := setupState.Changed(finalState); !slices.Equal(got, []string{"zz_bypass_test.go"}) {
+		t.Fatalf("Changed = %v, want [zz_bypass_test.go]", got)
 	}
 }
