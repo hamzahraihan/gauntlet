@@ -3,12 +3,13 @@
 package proc
 
 import (
+	"context"
 	"os/exec"
 	"syscall"
 )
 
-func newShell(command string) *exec.Cmd {
-	return exec.Command("/bin/sh", "-c", command)
+func newShell(ctx context.Context, command string) *exec.Cmd {
+	return exec.CommandContext(ctx, "/bin/sh", "-c", command)
 }
 
 func prepare(cmd *exec.Cmd) {

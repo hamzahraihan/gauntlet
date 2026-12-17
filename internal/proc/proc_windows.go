@@ -3,6 +3,7 @@
 package proc
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"strconv"
@@ -17,12 +18,12 @@ import (
 // The command is wrapped in one extra pair of quotes and run with /s: without
 // that, cmd.exe mangles a command whose first token is quoted but which also
 // carries later quoted arguments, e.g. `"agent.exe" -flag=1 "prompt path"`.
-func newShell(command string) *exec.Cmd {
+func newShell(ctx context.Context, command string) *exec.Cmd {
 	comspec := os.Getenv("ComSpec")
 	if comspec == "" {
 		comspec = "cmd.exe"
 	}
-	cmd := exec.Command(comspec, "/s", "/c", `"`+command+`"`)
+	cmd := exec.CommandContext(ctx, comspec, "/s", "/c", `"`+command+`"`)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `"` + comspec + `" /s /c "` + command + `"`}
 	return cmd
 }

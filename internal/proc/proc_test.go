@@ -4,11 +4,21 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+)
+
+const (
+	// holderMax bounds the detached pipe holder's life so a failing run still
+	// ends; the test releases it as soon as Run returns.
+	holderMax = 10 * time.Second
+	// waitBound leaves room for the timeout plus the wait delay on a slow
+	// machine while staying well under holderMax.
+	waitBound = 6 * time.Second
 )
 
 // The helper re-executes this test binary as a controllable child process, so
@@ -18,16 +28,56 @@ func TestHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_HELPER") != "1" {
 		return
 	}
+	if os.Getenv("HOLDER_HELPER") == "1" {
+		// Hold the inherited stdout pipe open like a daemonized descendant,
+		// until the test releases us or the safety deadline passes.
+		release := os.Getenv("HOLDER_RELEASE_FILE")
+		deadline := time.Now().Add(holderMax)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(release); err == nil {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if done := os.Getenv("HOLDER_DONE_FILE"); done != "" {
+			_ = os.WriteFile(done, nil, 0o600)
+		}
+		return
+	}
 	switch os.Getenv("HELPER_MODE") {
 	case "sleep":
 		time.Sleep(30 * time.Second)
 	case "fail":
 		fmt.Fprint(os.Stderr, "boom")
 		os.Exit(3)
+	case "detach":
+		if err := startDetachedPipeHolder(); err != nil {
+			fmt.Fprint(os.Stderr, err)
+			os.Exit(2)
+		}
+		os.Exit(0)
 	default:
 		fmt.Fprint(os.Stdout, "hello from helper")
 		os.Exit(0)
 	}
+}
+
+// startDetachedPipeHolder re-executes this test binary as a descendant that
+// inherits the helper's stdout and outlives it, the way a daemon escapes a
+// process-tree kill.
+func startDetachedPipeHolder() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	holder := exec.Command(exe, "-test.run=TestHelperProcess")
+	holder.Env = append(os.Environ(), "HOLDER_HELPER=1")
+	holder.Stdout = os.Stdout
+	// Do not pin the caller's working directory: on Windows a live process's
+	// cwd blocks its removal.
+	holder.Dir = os.TempDir()
+	detachProcess(holder)
+	return holder.Start()
 }
 
 func helperCommand(t *testing.T, mode string) (string, []string) {
@@ -85,6 +135,43 @@ func TestTimeoutKillsTheProcess(t *testing.T) {
 	}
 	if res.ExitCode != -1 {
 		t.Errorf("ExitCode = %d, want -1 for a killed process", res.ExitCode)
+	}
+}
+
+// A detached descendant that inherited stdout must not keep Run past its
+// timeout: once the shell is gone, the parent's output copies are closed when
+// the wait delay expires instead of waiting for the descendant.
+func TestTimeoutIsNotHeldByDetachedPipeHolder(t *testing.T) {
+	dir := t.TempDir()
+	release := filepath.Join(dir, "release")
+	done := filepath.Join(dir, "done")
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, nil, 0o600)
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(done); err == nil {
+				// The holder writes done just before exiting; give the process
+				// a moment to actually terminate.
+				time.Sleep(100 * time.Millisecond)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
+	command, env := helperCommand(t, "detach")
+	env = append(env, "HOLDER_RELEASE_FILE="+release, "HOLDER_DONE_FILE="+done)
+
+	start := time.Now()
+	res, err := Run(context.Background(), Spec{Command: command, Dir: dir, Env: env, Timeout: time.Second})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.TimedOut {
+		t.Fatal("TimedOut = false, want true")
+	}
+	if elapsed > waitBound {
+		t.Fatalf("Run took %s; a detached pipe holder must not outlive the timeout by more than the wait delay", elapsed)
 	}
 }
 

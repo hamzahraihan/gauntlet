@@ -18,6 +18,11 @@ import (
 // flagged; a runaway agent cannot exhaust the run directory.
 const MaxOutputBytes = 1 << 20
 
+// waitDelay bounds how long Wait may block on output pipes that a descendant
+// inherited and kept open after the shell itself exited. Without it, one
+// escaped daemon can pin Run far past its timeout.
+const waitDelay = 2 * time.Second
+
 // Spec is one command to run.
 type Spec struct {
 	Command string
@@ -41,7 +46,7 @@ func Run(ctx context.Context, spec Spec) (Result, error) {
 	if strings.TrimSpace(spec.Command) == "" {
 		return Result{ExitCode: -1}, errors.New("empty command")
 	}
-	return runCmd(ctx, spec, newShell(spec.Command))
+	return runCmd(ctx, spec, newShell(ctx, spec.Command))
 }
 
 // RunArgv executes a program without a shell, with the same timeout, output
@@ -51,7 +56,7 @@ func RunArgv(ctx context.Context, spec Spec, argv []string) (Result, error) {
 	if len(argv) == 0 {
 		return Result{ExitCode: -1}, errors.New("empty argv")
 	}
-	return runCmd(ctx, spec, exec.Command(argv[0], argv[1:]...))
+	return runCmd(ctx, spec, exec.CommandContext(ctx, argv[0], argv[1:]...))
 }
 
 func runCmd(ctx context.Context, spec Spec, cmd *exec.Cmd) (Result, error) {
@@ -66,6 +71,18 @@ func runCmd(ctx context.Context, spec Spec, cmd *exec.Cmd) (Result, error) {
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	prepare(cmd)
+
+	// A descendant that escaped the process-tree kill can inherit the output
+	// pipes and hold them open after the shell is gone. Cancel makes context
+	// cancellation kill the tree, and WaitDelay bounds the wait for the pipes
+	// either way: after it expires, os/exec closes the parent's copies.
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			killTree(cmd.Process.Pid)
+		}
+		return nil
+	}
+	cmd.WaitDelay = waitDelay
 
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
@@ -90,7 +107,8 @@ func runCmd(ctx context.Context, spec Spec, cmd *exec.Cmd) (Result, error) {
 		waitErr = <-done
 		res.TimedOut = true
 	case <-ctx.Done():
-		killTree(cmd.Process.Pid)
+		// CommandContext's watcher calls Cancel (the tree kill); WaitDelay
+		// bounds the remaining wait on inherited output pipes.
 		<-done
 		res.Duration = time.Since(start)
 		return res, ctx.Err()
