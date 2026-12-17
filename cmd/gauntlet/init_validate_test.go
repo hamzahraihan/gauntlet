@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -84,6 +85,53 @@ func TestInitKeepsExistingFiles(t *testing.T) {
 	ignore := read(t, ".gitignore")
 	if !strings.HasPrefix(ignore, "node_modules/\n") || !strings.Contains(ignore, "/.gauntlet/") {
 		t.Errorf(".gitignore = %q", ignore)
+	}
+}
+
+// newProject makes a project directory beside a victim file, so a symlink in
+// the project can try to escape to it.
+func newProject(t *testing.T) (project, outside string) {
+	t.Helper()
+	base := t.TempDir()
+	project = filepath.Join(base, "project")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return project, base
+}
+
+func TestInitDoesNotWriteThroughGitignoreSymlink(t *testing.T) {
+	project, base := newProject(t)
+	victim := filepath.Join(base, "victim.txt")
+	write(t, victim, "keep me\n")
+	if err := os.Symlink(filepath.Join("..", "victim.txt"), filepath.Join(project, ".gitignore")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	t.Chdir(project)
+
+	var out, errOut bytes.Buffer
+	if code := runCLI([]string{"init"}, &out, &errOut); code == 0 {
+		t.Fatalf("init exit = 0, want failure for a symlinked .gitignore; stdout = %s", out.String())
+	}
+	if got := read(t, victim); got != "keep me\n" {
+		t.Errorf("victim.txt was modified through the symlink: %q", got)
+	}
+}
+
+func TestInitDoesNotCreateThroughDanglingConfigSymlink(t *testing.T) {
+	project, base := newProject(t)
+	target := filepath.Join(base, "outside.yaml")
+	if err := os.Symlink(filepath.Join("..", "outside.yaml"), filepath.Join(project, "gauntlet.yaml")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	t.Chdir(project)
+
+	var out, errOut bytes.Buffer
+	if code := runCLI([]string{"init"}, &out, &errOut); code == 0 {
+		t.Fatalf("init exit = 0, want failure for a dangling config symlink; stdout = %s", out.String())
+	}
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("init created the symlink target %s (Lstat err = %v)", target, err)
 	}
 }
 
