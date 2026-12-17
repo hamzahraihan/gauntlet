@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,7 +118,7 @@ func Execute(ctx context.Context, req Request) (model.RunResult, error) {
 		}
 		dir, err := resolver.Prepare(ctx, e.Task.Repo, e.Task.Commit)
 		if err != nil {
-			return result, fmt.Errorf("prepare %s@%s: %w", e.Task.Repo, e.Task.Commit, err)
+			return result, fmt.Errorf("prepare %s@%s: %w", redactRepo(e.Task.Repo), e.Task.Commit, err)
 		}
 		sources[k] = dir
 	}
@@ -529,13 +528,8 @@ func safe(s string) string {
 }
 
 // redactRepo strips credentials before a repository URL reaches the run
-// manifest or the database. Task specs may legitimately use authenticated
-// clone URLs; the score record must not preserve their secrets.
+// manifest, the database, or an error. Task specs may legitimately use
+// authenticated clone URLs; nothing we record may preserve their secrets.
 func redactRepo(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.User == nil {
-		return raw
-	}
-	u.User = nil
-	return u.String()
+	return source.RedactRepo(raw)
 }

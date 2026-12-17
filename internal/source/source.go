@@ -13,10 +13,12 @@ package source
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +43,71 @@ type Resolver struct {
 // cloning a remote repository that is not cached yet.
 func New(cacheDir string, offline bool) *Resolver {
 	return &Resolver{CacheDir: cacheDir, Offline: offline}
+}
+
+// remoteRepo is a repository location split into the URL git is invoked with
+// and the userinfo credentials it must receive out of band. Keeping them apart
+// means a secret never reaches argv, the cache's git config, or an error.
+type remoteRepo struct {
+	url      string
+	username string
+	password string
+	auth     bool // hand the userinfo to git as an ephemeral HTTP header
+}
+
+// parseRemote strips credentials from repo. HTTP(S) userinfo is a login and is
+// passed to git through the environment; a file URL has no meaningful
+// userinfo; other transports (ssh, git) use the user name to pick an account,
+// so only a password is dropped there.
+func parseRemote(repo string) remoteRepo {
+	r := remoteRepo{url: repo}
+	u, err := url.Parse(repo)
+	if err != nil || u.User == nil {
+		return r
+	}
+	r.username = u.User.Username()
+	r.password, _ = u.User.Password()
+	switch u.Scheme {
+	case "http", "https":
+		u.User = nil
+		r.auth = true
+	case "file":
+		u.User = nil
+	default:
+		if r.password == "" {
+			return r
+		}
+		u.User = url.User(r.username)
+		r.password = ""
+	}
+	r.url = u.String()
+	return r
+}
+
+// env hands the stripped credentials to one git invocation as configuration
+// in the environment (GIT_CONFIG_*): git applies http.extraHeader to its
+// request, and nothing is written to disk or exposed on the command line.
+func (r remoteRepo) env() []string {
+	if !r.auth {
+		return nil
+	}
+	header := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(r.username+":"+r.password))
+	return []string{
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=http.extraHeader",
+		"GIT_CONFIG_VALUE_0=" + header,
+	}
+}
+
+// RedactRepo removes URL userinfo (credentials) from a repository location
+// before it is persisted or shown in an error.
+func RedactRepo(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = nil
+	return u.String()
 }
 
 // Prepare returns a cache directory on branch gauntlet-base with HEAD at commit.
@@ -109,7 +176,7 @@ func (r *Resolver) prepareLocal(ctx context.Context, repo, commit string) (strin
 		return "", fmt.Errorf("source: stat cache %s: %w", dir, err)
 	}
 
-	if err := cloneNoCheckout(ctx, src, dir); err != nil {
+	if err := cloneNoCheckout(ctx, parseRemote(src), dir); err != nil {
 		return "", err
 	}
 	if err := parkAtCommit(ctx, dir, commit); err != nil {
@@ -119,7 +186,8 @@ func (r *Resolver) prepareLocal(ctx context.Context, repo, commit string) (strin
 }
 
 func (r *Resolver) prepareRemote(ctx context.Context, repo, commit string) (string, error) {
-	name, err := remoteCacheName(repo, commit)
+	remote := parseRemote(repo)
+	name, err := remoteCacheName(remote.url, commit)
 	if err != nil {
 		return "", err
 	}
@@ -134,9 +202,12 @@ func (r *Resolver) prepareRemote(ctx context.Context, repo, commit string) (stri
 
 	if !present {
 		if r.Offline {
-			return "", fmt.Errorf("source: offline: no cache for %s at %s (looked in %s); refusing to clone", repo, commit, dir)
+			return "", fmt.Errorf("source: offline: no cache for %s at %s (looked in %s); refusing to clone", remote.url, commit, dir)
 		}
-		if err := cloneNoCheckout(ctx, repo, dir); err != nil {
+		if err := cloneNoCheckout(ctx, remote, dir); err != nil {
+			return "", err
+		}
+		if err := setRemoteURL(ctx, dir, remote.url); err != nil {
 			return "", err
 		}
 		if err := parkAtCommit(ctx, dir, commit); err != nil {
@@ -145,15 +216,21 @@ func (r *Resolver) prepareRemote(ctx context.Context, repo, commit string) (stri
 		return dir, nil
 	}
 
+	// A cache written before credentials were stripped may still keep them in
+	// remote.origin.url, and fetch would reuse them; point origin at the
+	// credential-free URL first.
+	if err := setRemoteURL(ctx, dir, remote.url); err != nil {
+		return "", err
+	}
 	if !r.Offline {
-		if ferr := fetch(ctx, dir); ferr != nil {
+		if ferr := fetch(ctx, dir, remote); ferr != nil {
 			// The commit may already be present; only fail if it is not.
-			if verr := verifyCommit(ctx, dir, commit, repo); verr != nil {
+			if verr := verifyCommit(ctx, dir, commit, remote.url); verr != nil {
 				return "", fmt.Errorf("%w; fetch also failed: %v", verr, ferr)
 			}
 		}
 	}
-	if err := verifyCommit(ctx, dir, commit, repo); err != nil {
+	if err := verifyCommit(ctx, dir, commit, remote.url); err != nil {
 		return "", err
 	}
 	if err := parkAtCommit(ctx, dir, commit); err != nil {
@@ -211,23 +288,44 @@ func sanitize(s string) string {
 	}, s)
 }
 
-func cloneNoCheckout(ctx context.Context, src, dir string) error {
-	cmd := exec.CommandContext(ctx, "git", "clone", "--no-checkout", "--", src, dir)
+func cloneNoCheckout(ctx context.Context, remote remoteRepo, dir string) error {
+	cmd := exec.CommandContext(ctx, "git", "clone", "--no-checkout", "--", remote.url, dir)
+	cmd.Env = append(os.Environ(), remote.env()...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		_ = os.RemoveAll(dir)
-		return fmt.Errorf("source: git clone %s: %v: %s", src, err, strings.TrimSpace(string(out)))
+		return gitOutputError(fmt.Sprintf("source: git clone %s", remote.url), err, out)
 	}
 	return nil
 }
 
-func fetch(ctx context.Context, dir string) error {
+func fetch(ctx context.Context, dir string, remote remoteRepo) error {
 	cmd := exec.CommandContext(ctx, "git", "-C", dir, "fetch", "--quiet", "--tags")
+	cmd.Env = append(os.Environ(), remote.env()...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("git fetch: %v: %s", err, strings.TrimSpace(string(out)))
+		return gitOutputError("git fetch", err, out)
 	}
 	return nil
+}
+
+// setRemoteURL points the cache's origin at the credential-free URL, so a
+// cache created before credentials were stripped neither keeps them on disk
+// nor fetches through them.
+func setRemoteURL(ctx context.Context, dir, repo string) error {
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "config", "remote.origin.url", repo)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return gitOutputError(fmt.Sprintf("source: set origin in %s", dir), err, out)
+	}
+	return nil
+}
+
+func gitOutputError(prefix string, err error, out []byte) error {
+	if msg := strings.TrimSpace(string(out)); msg != "" {
+		return fmt.Errorf("%s: %v: %s", prefix, err, msg)
+	}
+	return fmt.Errorf("%s: %v", prefix, err)
 }
 
 // parkAtCommit checks out a dedicated local branch pointing at commit. The

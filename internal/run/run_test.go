@@ -218,6 +218,46 @@ func TestExecuteRunsSuitePersistsAndRenders(t *testing.T) {
 	}
 }
 
+// unusedStore satisfies the non-nil Store check in Request.validate; a test
+// that fails during source preparation must never reach it.
+type unusedStore struct{ store.Store }
+
+// A task repo may be an authenticated clone URL. When preparation fails, the
+// error returned by Execute (stderr / MCP text) must not echo its credential.
+func TestExecuteRedactsRepoCredentialsFromPrepareError(t *testing.T) {
+	const token = "s3cret-token"
+	root := t.TempDir()
+	task := model.Task{
+		Schema:  1,
+		ID:      "creds",
+		Repo:    "https://user:" + token + "@example.invalid/owner/repo.git",
+		Commit:  strings.Repeat("a", 40),
+		Prompt:  "unused",
+		Budgets: model.Budgets{WallTime: time.Minute},
+	}
+	_, err := Execute(context.Background(), Request{
+		Suite:         &suite.Suite{Name: "creds", Entries: []suite.Entry{{Task: task, SpecHash: "hash"}}},
+		Profiles:      []model.Profile{{Name: "fake", Agent: "test-binary", Command: `echo "{{prompt_file}}"`}},
+		Trials:        1,
+		Parallel:      1,
+		Store:         unusedStore{},
+		Workspace:     workspace.Git(),
+		Sandbox:       sandbox.None(),
+		ArtifactsRoot: filepath.Join(root, "runs"),
+		CacheDir:      filepath.Join(root, "cache"),
+		Offline:       true,
+	})
+	if err == nil {
+		t.Fatal("Execute accepted a repo that cannot be prepared")
+	}
+	if strings.Contains(err.Error(), token) {
+		t.Fatalf("error leaked the credential: %v", err)
+	}
+	if !strings.Contains(err.Error(), "prepare https://example.invalid/owner/repo.git@") {
+		t.Errorf("error = %q, want it to name the redacted repo", err)
+	}
+}
+
 // The network mode is a recorded fact of the run: agentbox runs carry the
 // mode argv used, unconfined runs carry none (not a fake "off").
 func TestManifestRecordsSandboxNet(t *testing.T) {
