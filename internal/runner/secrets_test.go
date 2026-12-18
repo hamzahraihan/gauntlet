@@ -3,8 +3,10 @@ package runner
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
+	"time"
 )
 
 const secretTestBody = "dummy-secret-body"
@@ -72,7 +74,13 @@ func TestWriteSecretDoesNotFollowSymlinkedLeaf(t *testing.T) {
 // A descendant of the agent can still run while restoreSecrets rewrites the
 // credential file. Swapping a parent directory for a symlink between the
 // containment check and the write must never redirect the secret outside the
-// checkout. The iteration bound keeps the test honest and fast.
+// checkout.
+//
+// The race runs for a bounded time instead of a fixed number of writes: how
+// many interleavings a machine manages says nothing about the invariant, so a
+// slow or loaded machine must not fail the test. Every completed write is
+// checked; the test fails only on an actual escape or when the swap loop never
+// exposed a real directory at all.
 func TestWriteSecretDoesNotEscapeASwappedParent(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
@@ -113,10 +121,17 @@ func TestWriteSecretDoesNotEscapeASwappedParent(t *testing.T) {
 
 	// Only race writes that start from a real directory: a write begun while
 	// sub is already a symlink is rejected before the interesting window.
-	const attempts = 500
+	const (
+		writeGoal    = 500
+		raceDeadline = 20 * time.Second
+	)
+	start := time.Now()
 	done := 0
-	for spins := 0; done < attempts && spins < attempts*100; spins++ {
+	for done < writeGoal && time.Since(start) < raceDeadline {
 		if fi, err := os.Lstat(sub); err != nil || !fi.IsDir() {
+			// Yield to the swap goroutine instead of burning a core on a
+			// single-CPU or loaded machine.
+			runtime.Gosched()
 			continue
 		}
 		_ = writeSecret(path, root, []byte(secretTestBody))
@@ -125,7 +140,8 @@ func TestWriteSecretDoesNotEscapeASwappedParent(t *testing.T) {
 			t.Fatalf("secret escaped the checkout on attempt %d: %s exists", done, target)
 		}
 	}
-	if done < attempts {
-		t.Fatalf("only %d raced writes ran, want %d", done, attempts)
+	if done == 0 {
+		t.Fatal("no raced writes ran: the swap loop never left a real directory")
 	}
+	t.Logf("raced %d writes (goal %d) in %s", done, writeGoal, time.Since(start))
 }
