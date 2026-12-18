@@ -555,6 +555,46 @@ func TestSanitizeText(t *testing.T) {
 	}
 }
 
+// C1 controls arrive UTF-8-encoded (0xc2 0x9b for CSI, 0xc2 0x9d for OSC,
+// 0xc2 0x9c for ST) from agent logs and reasons, and a terminal that
+// interprets 8-bit controls would execute them. They must not survive.
+func TestSanitizeTextStripsC1Controls(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"\xc2\x9b2J", "2J"},
+		{"\xc2\x9d0;window title\xc2\x9c", "0;window title"},
+		{"before \xc2\x9b31m after", "before 31m after"},
+	}
+	for _, c := range cases {
+		got := sanitizeText(c.in)
+		if got != c.want {
+			t.Errorf("sanitizeText(%q) = %q, want %q", c.in, got, c.want)
+		}
+		for _, r := range got {
+			if r >= 0x80 && r <= 0x9f {
+				t.Errorf("sanitizeText(%q) still contains C1 control %#U", c.in, r)
+			}
+		}
+		for i := 0; i+1 < len(got); i++ {
+			if got[i] == 0xc2 && got[i+1] >= 0x80 && got[i+1] <= 0x9f {
+				t.Errorf("sanitizeText(%q) still contains C1 bytes %#x %#x", c.in, got[i], got[i+1])
+			}
+		}
+	}
+}
+
+// The C1 filter must not touch printable multi-byte text, and invalid UTF-8
+// keeps passing through byte for byte as before.
+func TestSanitizeTextPreservesUnicodeAndInvalidUTF8(t *testing.T) {
+	for _, in := range []string{
+		"héllo wörld 日本語 └─ ✓ 🎉",
+		"invalid \xff utf-8 \xc2 kept",
+	} {
+		if got := sanitizeText(in); got != in {
+			t.Errorf("sanitizeText(%q) = %q, want unchanged", in, got)
+		}
+	}
+}
+
 func TestTrialDetailSanitizesUntrustedText(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "agent.log")

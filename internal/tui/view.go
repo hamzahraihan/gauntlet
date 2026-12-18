@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/list"
@@ -466,9 +467,10 @@ func tailOrNote(path string) string {
 	return ensureTrailingNewline(tail) + "\n"
 }
 
-// sanitizeText strips ANSI escape sequences and control characters (except
-// newline and tab) from untrusted text, so agent output cannot drive the
-// terminal. Plain text passes through unchanged.
+// sanitizeText strips ANSI escape sequences and C0/C1 control characters
+// (except newline and tab) from untrusted text, so agent output cannot drive
+// the terminal. Plain text passes through unchanged; invalid UTF-8 bytes are
+// kept as-is rather than replaced.
 func sanitizeText(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -508,8 +510,17 @@ func sanitizeText(s string) string {
 			i++
 			continue
 		}
-		b.WriteByte(c)
-		i++
+		// C1 controls (U+0080-U+009F, e.g. CSI U+009B or OSC U+009D) are
+		// terminal controls too when a terminal interprets 8-bit
+		// sequences, so drop the whole rune. Invalid bytes decode to
+		// U+FFFD with size 1 and are written back unchanged.
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r >= 0x80 && r <= 0x9f {
+			i += size
+			continue
+		}
+		b.WriteString(s[i : i+size])
+		i += size
 	}
 	return b.String()
 }
