@@ -134,6 +134,7 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 		t.Reason = fmt.Sprintf("pin checkout: %v", err)
 		return t, nil
 	}
+	defer pinned.Close()
 
 	// 2. Prompt, written outside the checkout so it never shows up in a diff.
 	promptPath := filepath.Join(in.LogDir, "prompt.txt")
@@ -256,14 +257,31 @@ func Trial(ctx context.Context, in Input) (*model.Trial, error) {
 		return t, nil
 	}
 
-	// 8. The success command is the verdict, also outside the sandbox.
-	successStep, successRes, err := runSuccess(ctx, trace.Meta{Suite: in.Suite, RunID: in.RunID, Version: in.Version}, in.Task.Success.Command, checkout.Path, in.Task.Success.Timeout, in.LogDir, t)
+	// 8. The success command is the verdict, and it runs under the same
+	// sandbox as the agent: it builds and tests code the agent wrote, so
+	// letting it out would hand that code the harness's own authority.
+	successStep, successRes, err := runSuccess(ctx, sb, trace.Meta{Suite: in.Suite, RunID: in.RunID, Version: in.Version}, in.Task.Success.Command, checkout.Path, in.Task.Success.Timeout, in.LogDir, t)
 	if err != nil {
 		return nil, err
+	}
+	if successRes.SetupFailed {
+		// The agent already ran, so a sandbox that cannot start the success
+		// command is a scored failure of the trial, not a trial that never
+		// started.
+		t.Outcome = model.Failed
+		t.Reason = fmt.Sprintf("sandbox could not start the success command; see %s", successStep.LogPath)
+		return t, nil
 	}
 	if successRes.TimedOut {
 		t.Outcome = model.Failed
 		t.Reason = fmt.Sprintf("success command timed out after %s; see %s", in.Task.Success.Timeout, successStep.LogPath)
+		return t, nil
+	}
+	if len(successRes.Limits) > 0 {
+		// A limit hit is data, not a pass: the sandbox stopped the command
+		// before it could give an honest verdict.
+		t.Outcome = model.Failed
+		t.Reason = fmt.Sprintf("sandbox limit hit running the success command: %s; see %s", strings.Join(successRes.Limits, ", "), successStep.LogPath)
 		return t, nil
 	}
 	if successRes.ExitCode != 0 {
@@ -283,14 +301,19 @@ func wallBudget(task model.Task, p model.Profile) time.Duration {
 	return budget
 }
 
-func runSuccess(ctx context.Context, meta trace.Meta, command, dir string, timeout time.Duration, logDir string, t *model.Trial) (model.StepRun, proc.Result, error) {
+func runSuccess(ctx context.Context, sb sandbox.Runner, meta trace.Meta, command, dir string, timeout time.Duration, logDir string, t *model.Trial) (model.StepRun, sandbox.Result, error) {
 	ctx, span := otel.Tracer("gauntlet/runner").Start(ctx, "success-command")
 	defer span.End()
 
-	step, res, err := runStep(ctx, "success", command, dir, timeout, nil, logDir, t)
+	res, err := sb.Run(ctx, proc.Spec{Command: command, Dir: dir, Timeout: timeout})
+	// Violations are data from whichever step produced them: keep them even
+	// when the command fails.
+	t.Violations = append(t.Violations, res.Violations...)
+	step, _, err := recordStep("success", command, res.Result, err, logDir, t)
 	span.SetAttributes(
 		attribute.Int("gauntlet.exit_code", res.ExitCode),
 		attribute.Bool("gauntlet.timed_out", res.TimedOut),
+		attribute.Int("gauntlet.violations", len(res.Violations)),
 	)
 	span.SetAttributes(trace.SuccessAttributes(res.ExitCode, res.TimedOut, t.TaskID, t.Profile, meta)...)
 	if err != nil {

@@ -84,10 +84,19 @@ func runCmd(ctx context.Context, spec Spec, cmd *exec.Cmd) (Result, error) {
 	}
 	cmd.WaitDelay = waitDelay
 
+	// guard tracks the process tree so leftovers can be terminated after the
+	// direct child is gone, on a normal exit as well as a timeout.
+	g := newReapGuard()
+	defer g.close()
+
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
 		return res, err
 	}
+	g.attach(cmd.Process)
+	// The shell's authority ends when it exits: background children and
+	// daemons must not outlive Run and keep writing to the caller's checkout.
+	defer g.reap()
 
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()

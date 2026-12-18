@@ -19,6 +19,9 @@ const (
 	// waitBound leaves room for the timeout plus the wait delay on a slow
 	// machine while staying well under holderMax.
 	waitBound = 6 * time.Second
+	// writerMax bounds the descendant writer's life so a failing run still
+	// ends instead of leaving a process behind forever.
+	writerMax = 5 * time.Second
 )
 
 // The helper re-executes this test binary as a controllable child process, so
@@ -44,6 +47,23 @@ func TestHelperProcess(t *testing.T) {
 		}
 		return
 	}
+	if os.Getenv("WRITER_HELPER") == "1" {
+		// Keep appending one byte at a time so the parent can tell from the
+		// file size whether this process is still alive.
+		f, err := os.OpenFile(os.Getenv("WRITER_COUNTER"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+		if err != nil {
+			os.Exit(2)
+		}
+		defer f.Close()
+		deadline := time.Now().Add(writerMax)
+		for time.Now().Before(deadline) {
+			if _, err := f.Write([]byte("x")); err != nil {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		return
+	}
 	switch os.Getenv("HELPER_MODE") {
 	case "sleep":
 		time.Sleep(30 * time.Second)
@@ -52,6 +72,12 @@ func TestHelperProcess(t *testing.T) {
 		os.Exit(3)
 	case "detach":
 		if err := startDetachedPipeHolder(); err != nil {
+			fmt.Fprint(os.Stderr, err)
+			os.Exit(2)
+		}
+		os.Exit(0)
+	case "spawn-writer":
+		if err := startWriter(); err != nil {
 			fmt.Fprint(os.Stderr, err)
 			os.Exit(2)
 		}
@@ -78,6 +104,32 @@ func startDetachedPipeHolder() error {
 	holder.Dir = os.TempDir()
 	detachProcess(holder)
 	return holder.Start()
+}
+
+// startWriter re-executes this test binary as a descendant that keeps
+// appending to a file after the helper exits. It waits until the writer is
+// running, so Run can only return after the descendant already existed.
+func startWriter() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	counter := os.Getenv("WRITER_COUNTER")
+	writer := exec.Command(exe, "-test.run=TestHelperProcess")
+	writer.Env = append(os.Environ(), "GO_WANT_HELPER=1", "WRITER_HELPER=1")
+	writer.Dir = os.TempDir()
+	detachWriter(writer)
+	if err := writer.Start(); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(counter); err == nil {
+			return nil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return fmt.Errorf("writer did not start")
 }
 
 func helperCommand(t *testing.T, mode string) (string, []string) {
@@ -173,6 +225,47 @@ func TestTimeoutIsNotHeldByDetachedPipeHolder(t *testing.T) {
 	if elapsed > waitBound {
 		t.Fatalf("Run took %s; a detached pipe holder must not outlive the timeout by more than the wait delay", elapsed)
 	}
+}
+
+// A command that exits normally must not leave descendants behind: Run
+// terminates the process tree before returning, so nothing keeps writing to
+// the caller's checkout after it. The finding's evidence was on Windows, where
+// a grandchild whose parent exited escapes a taskkill tree; the job object
+// still reaps it.
+func TestRunReapsLeftoverDescendants(t *testing.T) {
+	dir := t.TempDir()
+	counter := filepath.Join(dir, "counter")
+	command, env := helperCommand(t, "spawn-writer")
+	env = append(env, "WRITER_COUNTER="+counter)
+
+	res, err := Run(context.Background(), Spec{Command: command, Dir: dir, Env: env, Timeout: 30 * time.Second})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.ExitCode != 0 || res.TimedOut {
+		t.Fatalf("Run = %+v, want a normal exit", res)
+	}
+
+	// The writer appends every 20ms. Let a write that was in flight when it
+	// was killed land, then require the file to stay unchanged.
+	time.Sleep(100 * time.Millisecond)
+	before := fileSize(t, counter)
+	if before == 0 {
+		t.Fatal("descendant never wrote; the fixture did not start it")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if after := fileSize(t, counter); after != before {
+		t.Fatalf("descendant still running after Run returned: %d -> %d bytes", before, after)
+	}
+}
+
+func fileSize(t *testing.T, path string) int64 {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	return info.Size()
 }
 
 // A profile template typically starts with a quoted path and may quote

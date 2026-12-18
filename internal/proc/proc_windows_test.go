@@ -13,3 +13,9 @@ import (
 func detachProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
 }
+
+// detachWriter puts the writer in its own process group too: taskkill /T could
+// not reach it once its parent exited, while the job object still does.
+func detachWriter(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
+}

@@ -537,8 +537,127 @@ func TestViolationsAreRecordedButNotFatal(t *testing.T) {
 	if trial.Outcome != model.Passed {
 		t.Fatalf("Outcome = %s, reason = %s", trial.Outcome, trial.Reason)
 	}
-	if trial.Sandbox != model.SandboxAgentbox || len(trial.Violations) != 1 {
+	// One violation from the agent step and one from the sandboxed success
+	// command: both are data, neither fails the trial.
+	if trial.Sandbox != model.SandboxAgentbox || len(trial.Violations) != 2 {
 		t.Fatalf("Sandbox = %s, Violations = %+v", trial.Sandbox, trial.Violations)
+	}
+}
+
+// recordingSandbox remembers every command it was asked to run.
+type recordingSandbox struct {
+	specs []proc.Spec
+}
+
+func (*recordingSandbox) Kind() model.SandboxKind        { return model.SandboxAgentbox }
+func (*recordingSandbox) Network() model.SandboxNet      { return model.SandboxNetOff }
+func (*recordingSandbox) MemoryBytes() int64             { return 0 }
+func (*recordingSandbox) Available(context.Context) bool { return true }
+
+func (r *recordingSandbox) Run(ctx context.Context, spec proc.Spec) (sandbox.Result, error) {
+	r.specs = append(r.specs, spec)
+	return sandbox.None().Run(ctx, spec)
+}
+
+// The success command builds and runs code the agent wrote, so it must go
+// through the same sandbox as the agent, not proc.Run directly.
+func TestSuccessCommandRunsThroughTheSandbox(t *testing.T) {
+	repo, commit := newRepo(t)
+	rec := &recordingSandbox{}
+
+	trial, err := Trial(context.Background(), Input{
+		Task:    testTask(repo, commit),
+		Profile: testProfile(t, "fix"),
+		Source:  repo,
+		Dir:     filepath.Join(t.TempDir(), "trial"),
+		LogDir:  filepath.Join(t.TempDir(), "logs"),
+		Sandbox: rec,
+	})
+	if err != nil {
+		t.Fatalf("Trial: %v", err)
+	}
+	if trial.Outcome != model.Passed {
+		t.Fatalf("Outcome = %s, reason = %s", trial.Outcome, trial.Reason)
+	}
+	if len(rec.specs) != 2 {
+		t.Fatalf("sandbox ran %d commands, want agent and success: %+v", len(rec.specs), rec.specs)
+	}
+	if !strings.Contains(rec.specs[1].Command, "git grep") {
+		t.Errorf("second sandboxed command = %q, want the success command", rec.specs[1].Command)
+	}
+}
+
+// scriptedSandbox runs the agent normally and returns a fixed result for the
+// success command (the second call).
+type scriptedSandbox struct {
+	calls   int
+	success sandbox.Result
+}
+
+func (*scriptedSandbox) Kind() model.SandboxKind        { return model.SandboxAgentbox }
+func (*scriptedSandbox) Network() model.SandboxNet      { return model.SandboxNetOff }
+func (*scriptedSandbox) MemoryBytes() int64             { return 0 }
+func (*scriptedSandbox) Available(context.Context) bool { return true }
+
+func (s *scriptedSandbox) Run(ctx context.Context, spec proc.Spec) (sandbox.Result, error) {
+	s.calls++
+	if s.calls >= 2 {
+		return s.success, nil
+	}
+	return sandbox.None().Run(ctx, spec)
+}
+
+func runTrialWithSandbox(t *testing.T, sb sandbox.Runner) *model.Trial {
+	t.Helper()
+	repo, commit := newRepo(t)
+	trial, err := Trial(context.Background(), Input{
+		Task:    testTask(repo, commit),
+		Profile: testProfile(t, "fix"),
+		Source:  repo,
+		Dir:     filepath.Join(t.TempDir(), "trial"),
+		LogDir:  filepath.Join(t.TempDir(), "logs"),
+		Sandbox: sb,
+	})
+	if err != nil {
+		t.Fatalf("Trial: %v", err)
+	}
+	return trial
+}
+
+// The sandbox could not start the success command after the agent already ran:
+// that is a scored failure of the trial, never a pass and never not_run.
+func TestSuccessSandboxSetupFailureIsFailed(t *testing.T) {
+	trial := runTrialWithSandbox(t, &scriptedSandbox{
+		success: sandbox.Result{Result: proc.Result{ExitCode: 125}, SetupFailed: true},
+	})
+
+	if trial.Outcome != model.Failed {
+		t.Fatalf("Outcome = %s, want failed; reason = %q", trial.Outcome, trial.Reason)
+	}
+	if !strings.Contains(trial.Reason, "sandbox could not start the success command") {
+		t.Errorf("Reason = %q, want the sandbox setup failure named", trial.Reason)
+	}
+}
+
+// A sandbox limit hit during the success command is data: it is recorded and
+// the trial fails, because the command never produced an honest verdict.
+func TestSuccessSandboxLimitIsFailedAndRecorded(t *testing.T) {
+	trial := runTrialWithSandbox(t, &scriptedSandbox{
+		success: sandbox.Result{
+			Result:     proc.Result{ExitCode: 0},
+			Limits:     []string{"memory"},
+			Violations: []model.Violation{{Kind: "memory", Operation: "limit_hit"}},
+		},
+	})
+
+	if trial.Outcome != model.Failed {
+		t.Fatalf("Outcome = %s, want failed; reason = %q", trial.Outcome, trial.Reason)
+	}
+	if !strings.Contains(trial.Reason, "limit") {
+		t.Errorf("Reason = %q, want the limit named", trial.Reason)
+	}
+	if len(trial.Violations) != 1 || trial.Violations[0].Kind != "memory" {
+		t.Errorf("Violations = %+v, want the success step's limit recorded", trial.Violations)
 	}
 }
 
