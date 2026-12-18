@@ -141,6 +141,70 @@ func TestRedactRepo(t *testing.T) {
 	}
 }
 
+// malformedCredentialURLs are URLs a git user may write that net/url rejects
+// while they still carry a password: a non-numeric port, a space, a raw % and a
+// control character in the userinfo.
+func malformedCredentialURLs(secret string) []string {
+	return []string{
+		"https://user:" + secret + "@example.invalid:abc/owner/repo",
+		"https://user:sec ret-" + secret + "@example.invalid/owner/repo",
+		"https://user:sec%zz" + secret + "@example.invalid/owner/repo",
+		"https://user:sec\x01" + secret + "@example.invalid/owner/repo",
+	}
+}
+
+func TestRedactRepoUnparseableURLFailsClosed(t *testing.T) {
+	const secret = "s3cret-token"
+	for _, in := range malformedCredentialURLs(secret) {
+		got := RedactRepo(in)
+		if strings.Contains(got, secret) {
+			t.Errorf("RedactRepo(%q) leaked the secret: %q", in, got)
+		}
+		if got == in {
+			t.Errorf("RedactRepo(%q) returned the raw input", in)
+		}
+		if !strings.Contains(got, "redacted") {
+			t.Errorf("RedactRepo(%q) = %q, want a redacted placeholder", in, got)
+		}
+	}
+}
+
+func TestParseRemoteUnparseableURLFailsClosed(t *testing.T) {
+	const secret = "s3cret-token"
+	for _, in := range malformedCredentialURLs(secret) {
+		got := parseRemote(in)
+		if strings.Contains(got.url, secret) {
+			t.Errorf("parseRemote(%q).url leaked the secret: %q", in, got.url)
+		}
+		if got.username != "" || got.password != "" || got.auth {
+			t.Errorf("parseRemote(%q) = {user:%q pass:%q auth:%v}, want no credentials", in, got.username, got.password, got.auth)
+		}
+	}
+}
+
+func TestPrepareRemoteUnparseableURLErrorIsRedacted(t *testing.T) {
+	const secret = "s3cret-token"
+	for _, repo := range malformedCredentialURLs(secret) {
+		_, err := New(t.TempDir(), true).Prepare(context.Background(), repo, strings.Repeat("a", 40))
+		if err == nil {
+			t.Fatalf("Prepare accepted %q", repo)
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("Prepare(%q) error leaked the credential: %v", repo, err)
+		}
+	}
+}
+
+func TestRemoteCacheNameErrorRedactsCredentials(t *testing.T) {
+	const secret = "s3cret-token"
+	repo := "https://user:" + secret + "@example.invalid:abc/repo"
+	if _, err := remoteCacheName(repo, strings.Repeat("a", 40)); err == nil {
+		t.Fatalf("remoteCacheName(%q) derived a name", repo)
+	} else if strings.Contains(err.Error(), secret) {
+		t.Errorf("remoteCacheName error leaked the credential: %v", err)
+	}
+}
+
 func TestPrepareRemoteCredentialErrorIsRedacted(t *testing.T) {
 	const token = "s3cret-token"
 	repo := "https://user:" + token + "@example.invalid/owner/repo.git"

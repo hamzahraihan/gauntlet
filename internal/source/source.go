@@ -33,6 +33,11 @@ var (
 	scpLike       = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:`)
 )
 
+// redactedURL replaces the part of a repository location that cannot be
+// parsed. Redaction fails closed: net/url rejected the string, so its userinfo
+// cannot be isolated, and the raw text may carry a credential.
+const redactedURL = "<redacted-url>"
+
 // Resolver prepares cached checkouts, one per repository and commit.
 type Resolver struct {
 	CacheDir string
@@ -62,7 +67,13 @@ type remoteRepo struct {
 func parseRemote(repo string) remoteRepo {
 	r := remoteRepo{url: repo}
 	u, err := url.Parse(repo)
-	if err != nil || u.User == nil {
+	if err != nil {
+		// net/url rejected the string, so any userinfo cannot be identified
+		// and stripped; never pass the raw text to git or an error message.
+		r.url = redactUnparseable(repo)
+		return r
+	}
+	if u.User == nil {
 		return r
 	}
 	r.username = u.User.Username()
@@ -100,14 +111,31 @@ func (r remoteRepo) env() []string {
 }
 
 // RedactRepo removes URL userinfo (credentials) from a repository location
-// before it is persisted or shown in an error.
+// before it is persisted or shown in an error. It fails closed: when net/url
+// cannot parse the string, a URL's userinfo is dropped wholesale instead of
+// being echoed.
 func RedactRepo(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.User == nil {
+	if err != nil {
+		return redactUnparseable(raw)
+	}
+	if u.User == nil {
 		return raw
 	}
 	u.User = nil
 	return u.String()
+}
+
+// redactUnparseable handles a repository location net/url rejected. A string
+// with a scheme separator may be a URL whose userinfo cannot be located
+// reliably, so all of it is replaced. A string without "://" is not a URL (an
+// scp-like git@host:path or a local path), so its "@" does not delimit a
+// credential and it is returned unchanged.
+func redactUnparseable(raw string) string {
+	if strings.Contains(raw, "://") {
+		return redactedURL
+	}
+	return raw
 }
 
 // Prepare returns a cache directory on branch gauntlet-base with HEAD at commit.
@@ -254,7 +282,7 @@ func remoteCacheName(repo, commit string) (string, error) {
 		rest := trimmed[i+len("://"):]
 		j := strings.Index(rest, "/")
 		if j < 0 {
-			return "", fmt.Errorf("source: cannot derive owner/repo from %q", repo)
+			return "", fmt.Errorf("source: cannot derive owner/repo from %q", RedactRepo(repo))
 		}
 		trimmed = rest[j:]
 	} else if j := strings.Index(trimmed, ":"); j >= 0 {
@@ -263,12 +291,12 @@ func remoteCacheName(repo, commit string) (string, error) {
 
 	parts := strings.Split(strings.Trim(trimmed, "/"), "/")
 	if len(parts) < 2 {
-		return "", fmt.Errorf("source: cannot derive owner/repo from %q", repo)
+		return "", fmt.Errorf("source: cannot derive owner/repo from %q", RedactRepo(repo))
 	}
 	owner := sanitize(parts[len(parts)-2])
 	name := sanitize(parts[len(parts)-1])
 	if owner == "" || name == "" {
-		return "", fmt.Errorf("source: cannot derive owner/repo from %q", repo)
+		return "", fmt.Errorf("source: cannot derive owner/repo from %q", RedactRepo(repo))
 	}
 	return fmt.Sprintf("%s-%s@%s", owner, name, commit[:12]), nil
 }
