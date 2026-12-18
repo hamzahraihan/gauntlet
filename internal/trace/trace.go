@@ -203,7 +203,12 @@ func Setup(ctx context.Context, version string) (func(context.Context) error, er
 			currentExport.mu.Unlock()
 			return nil, fmt.Errorf("trace: exporter: %w", err)
 		}
-		opts = append(opts, sdktrace.WithBatcher(&recordingExporter{next: exporter, state: currentExport}))
+		// Redact closest to the wire: the local recorder above keeps raw
+		// text, while everything the OTLP exporter sends is host-path clean.
+		opts = append(opts, sdktrace.WithBatcher(&recordingExporter{
+			next:  &redactingExporter{next: exporter},
+			state: currentExport,
+		}))
 	}
 	provider := sdktrace.NewTracerProvider(opts...)
 	otel.SetTracerProvider(provider)

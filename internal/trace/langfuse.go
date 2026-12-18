@@ -6,6 +6,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -156,16 +157,47 @@ var hostPathPatterns = []*regexp.Regexp{
 
 var unixPathPattern = regexp.MustCompile(`(^|[\s:;(\[])((?:/[^\s"',;:()\[\]]+)+)`)
 
+// urlSchemePattern matches a URL's "://" separator. Left alone, "p://" reads
+// as a drive path and "://host/path" as a Unix path, so path redaction would
+// chew through URLs; they are protected while it runs.
+var urlSchemePattern = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]+://`)
+
+// urlMarker stands in for a protected "://" and carries an index so each one
+// is restored exactly.
+const urlMarker = "\x00url"
+
 // redactHostPaths replaces absolute host paths in s with <path>. Paths under
 // a known host root are redacted first, so a path containing spaces (a user
 // profile, a program directory) is removed whole instead of leaving its
-// post-space fragments behind. The patterns then catch the rest.
+// post-space fragments behind. The patterns then catch the rest. URL shapes
+// are kept, except file: URLs, which name host paths.
 func redactHostPaths(s string) string {
+	s, urls := protectURLs(s)
 	s = redactRootedPaths(s, hostRoots())
 	for _, pattern := range hostPathPatterns {
 		s = pattern.ReplaceAllString(s, "<path>")
 	}
-	return unixPathPattern.ReplaceAllString(s, "${1}<path>")
+	s = unixPathPattern.ReplaceAllString(s, "${1}<path>")
+	for i := 0; i < urls; i++ {
+		s = strings.Replace(s, urlMarker+strconv.Itoa(i)+"\x00", "://", 1)
+	}
+	return s
+}
+
+// protectURLs replaces the "://" of every non-file URL with a marker and
+// returns how many markers were written. file: URLs are left as they are:
+// they name a host path and must still be redacted.
+func protectURLs(s string) (string, int) {
+	n := 0
+	s = urlSchemePattern.ReplaceAllStringFunc(s, func(m string) string {
+		if strings.EqualFold(m[:len(m)-len("://")], "file") {
+			return m
+		}
+		marker := urlMarker + strconv.Itoa(n) + "\x00"
+		n++
+		return m[:len(m)-len("://")] + marker
+	})
+	return s, n
 }
 
 // hostRoots lists the absolute prefixes host paths in trial reasons normally

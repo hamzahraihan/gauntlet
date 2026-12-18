@@ -127,13 +127,45 @@ func (a otlpAttribute) stringValue() string {
 type otlpSpan struct {
 	Name       string          `json:"name"`
 	Attributes []otlpAttribute `json:"attributes"`
+	Status     otlpSpanStatus  `json:"status"`
+	Events     []otlpSpanEvent `json:"events"`
 }
 
-// decodeSpans flattens every captured request body into spans by name,
-// with attributes rendered as strings.
-func decodeSpans(t *testing.T, requests []capturedRequest) map[string]map[string]string {
+// otlpSpanStatus decodes both protojson's "message" and a plain "description"
+// spelling, so the assertion does not depend on which field name the encoder
+// uses.
+type otlpSpanStatus struct {
+	Code        int    `json:"code"`
+	Message     string `json:"message"`
+	Description string `json:"description"`
+}
+
+func (s otlpSpanStatus) text() string {
+	if s.Message != "" {
+		return s.Message
+	}
+	return s.Description
+}
+
+type otlpSpanEvent struct {
+	Name       string          `json:"name"`
+	Attributes []otlpAttribute `json:"attributes"`
+}
+
+// text renders the event name and every attribute value, the places an
+// exporter can carry free text.
+func (e otlpSpanEvent) text() string {
+	parts := []string{e.Name}
+	for _, a := range e.Attributes {
+		parts = append(parts, a.stringValue())
+	}
+	return strings.Join(parts, " ")
+}
+
+// decodeOTLPSpans flattens every captured request body into spans.
+func decodeOTLPSpans(t *testing.T, requests []capturedRequest) []otlpSpan {
 	t.Helper()
-	spans := make(map[string]map[string]string)
+	var spans []otlpSpan
 	for _, req := range requests {
 		var payload struct {
 			ResourceSpans []struct {
@@ -147,15 +179,24 @@ func decodeSpans(t *testing.T, requests []capturedRequest) map[string]map[string
 		}
 		for _, rs := range payload.ResourceSpans {
 			for _, ss := range rs.ScopeSpans {
-				for _, sp := range ss.Spans {
-					attrs := make(map[string]string, len(sp.Attributes))
-					for _, a := range sp.Attributes {
-						attrs[a.Key] = a.stringValue()
-					}
-					spans[sp.Name] = attrs
-				}
+				spans = append(spans, ss.Spans...)
 			}
 		}
+	}
+	return spans
+}
+
+// decodeSpans flattens every captured request body into spans by name,
+// with attributes rendered as strings.
+func decodeSpans(t *testing.T, requests []capturedRequest) map[string]map[string]string {
+	t.Helper()
+	spans := make(map[string]map[string]string)
+	for _, sp := range decodeOTLPSpans(t, requests) {
+		attrs := make(map[string]string, len(sp.Attributes))
+		for _, a := range sp.Attributes {
+			attrs[a.Key] = a.stringValue()
+		}
+		spans[sp.Name] = attrs
 	}
 	return spans
 }

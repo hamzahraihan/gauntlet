@@ -242,3 +242,26 @@ func TestRedactHostPathsLeavesPlainText(t *testing.T) {
 		t.Errorf("redactHostPaths(%q) = %q, want unchanged", in, got)
 	}
 }
+
+// URLs are not host paths: the drive-path and Unix-path patterns used to
+// chew through "http://..." and leave a mangled "htt<path>". A URL keeps its
+// shape while a host path embedded in it is still removed.
+func TestRedactHostPathsKeepsURLs(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"https URL with a path", "see https://example.com/a/b now", "see https://example.com/a/b now"},
+		{"loopback endpoint", "endpoint http://127.0.0.1:4318/v1/traces", "endpoint http://127.0.0.1:4318/v1/traces"},
+		{"path after a URL", `at https://example.com then C:\runs\setup.log`, `at https://example.com then <path>`},
+		{"path inside a URL query", `at https://example.com/?log=C:\runs\setup.log`, `at https://example.com/?log=<path>`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := redactHostPaths(tc.in); got != tc.want {
+				t.Errorf("redactHostPaths(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+	// A file: URL names a host path, so it must not survive intact.
+	if got := redactHostPaths(`open file:///C:/runs/r1/setup.log`); strings.Contains(got, `C:/runs`) {
+		t.Errorf("file URL kept its host path: %q", got)
+	}
+}
