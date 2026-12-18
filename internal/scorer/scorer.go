@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -26,6 +27,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/bmatcuk/doublestar/v4"
 )
@@ -53,6 +55,70 @@ type Repo struct {
 	// filterOff disables every filter command configured for the repository:
 	// worktree attributes are agent-controlled and may name any driver.
 	filterOff []string
+	// objects is the trial's private object store. Copies of a Repo share the
+	// pointer, so one Close releases it for all of them.
+	objects *objectStore
+}
+
+// objectStore is a private object directory for one trial. Snapshots write
+// their blobs and trees here instead of the repository's shared object
+// database, which is provided as an alternate so existing objects stay
+// readable. It is shared by every copy of a Repo and removed once by Close.
+type objectStore struct {
+	mu     sync.Mutex
+	dir    string // empty after Close
+	shared string // the repository's shared object database
+}
+
+func newObjectStore(shared string) (*objectStore, error) {
+	dir, err := os.MkdirTemp("", "gauntlet-objects-*")
+	if err != nil {
+		return nil, err
+	}
+	return &objectStore{dir: dir, shared: shared}, nil
+}
+
+// env points git at the private directory while keeping the shared database
+// readable. It refuses a closed store so a later command can never fall back
+// to writing into the shared database.
+func (s *objectStore) env() ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dir == "" {
+		return nil, errors.New("object store is closed")
+	}
+	return []string{
+		"GIT_OBJECT_DIRECTORY=" + s.dir,
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + s.shared,
+	}, nil
+}
+
+func (s *objectStore) close() error {
+	s.mu.Lock()
+	dir := s.dir
+	s.dir = ""
+	s.mu.Unlock()
+	if dir == "" {
+		return nil
+	}
+	return os.RemoveAll(dir)
+}
+
+// Close removes the trial's private object directory. It is idempotent and
+// safe on copies of a Repo: the store is shared through a pointer. After
+// Close, Snapshot and DiffTree fail instead of touching the shared database.
+func (r Repo) Close() error {
+	if r.objects == nil {
+		return nil
+	}
+	return r.objects.close()
+}
+
+func (r Repo) objectEnv() ([]string, error) {
+	if r.objects == nil {
+		return nil, errors.New("repo has no object store; create it with Pin")
+	}
+	return r.objects.env()
 }
 
 // Pin resolves the git directory behind worktree from source, a repository the
@@ -82,15 +148,25 @@ func Pin(ctx context.Context, source, worktree string) (Repo, error) {
 	if !within(common, gitDir) || samePath(common, gitDir) {
 		return Repo{}, fmt.Errorf("pin: checkout git dir %s is not a linked worktree of %s", gitDir, common)
 	}
-	return Repo{Worktree: worktree, GitDir: gitDir, filterOff: filterOff(ctx, source)}, nil
+	objects, err := newObjectStore(filepath.Join(common, "objects"))
+	if err != nil {
+		return Repo{}, fmt.Errorf("pin: private object store: %w", err)
+	}
+	return Repo{Worktree: worktree, GitDir: gitDir, filterOff: filterOff(ctx, source), objects: objects}, nil
 }
 
 // Snapshot records the worktree's current content as a git tree object. Ignored
 // files are excluded by git itself, which is why the index is built with
 // `git add -A` against a throwaway index instead of scanning the filesystem.
+// New objects go to the trial's private object store, never the repository's
+// shared database, so content staged here does not outlive the trial.
 func (r Repo) Snapshot(ctx context.Context, base string) (string, error) {
 	if err := r.verify(); err != nil {
 		return "", err
+	}
+	objEnv, err := r.objectEnv()
+	if err != nil {
+		return "", fmt.Errorf("snapshot: %w", err)
 	}
 	f, err := os.CreateTemp("", "gauntlet-index-*")
 	if err != nil {
@@ -101,7 +177,7 @@ func (r Repo) Snapshot(ctx context.Context, base string) (string, error) {
 	os.Remove(name)
 	defer os.Remove(name)
 
-	env := []string{"GIT_INDEX_FILE=" + name}
+	env := append(objEnv, "GIT_INDEX_FILE="+name)
 	if _, err := r.git(ctx, env, "read-tree", base); err != nil {
 		return "", fmt.Errorf("snapshot: %w", err)
 	}
@@ -142,11 +218,17 @@ func TreeOf(ctx context.Context, repo, rev string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// DiffTree measures the difference between two tree-ish objects.
+// DiffTree measures the difference between two tree-ish objects. Both the
+// shared database and the trial's private object store are readable, so a
+// commit tree and a snapshot tree resolve in the same command.
 func (r Repo) DiffTree(ctx context.Context, from, to string) (Diff, error) {
 	var d Diff
+	objEnv, err := r.objectEnv()
+	if err != nil {
+		return d, err
+	}
 
-	numstat, err := r.git(ctx, nil, "diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", from, to)
+	numstat, err := r.git(ctx, objEnv, "diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", from, to)
 	if err != nil {
 		return d, err
 	}
@@ -163,7 +245,7 @@ func (r Repo) DiffTree(ctx context.Context, from, to string) (Diff, error) {
 		d.Removed += parseCount(fields[1])
 	}
 
-	names, err := r.git(ctx, nil, "diff", "--name-only", "--no-renames", "-z", "--no-ext-diff", "--no-textconv", from, to)
+	names, err := r.git(ctx, objEnv, "diff", "--name-only", "--no-renames", "-z", "--no-ext-diff", "--no-textconv", from, to)
 	if err != nil {
 		return d, err
 	}
@@ -174,7 +256,7 @@ func (r Repo) DiffTree(ctx context.Context, from, to string) (Diff, error) {
 	}
 
 	patch := &limitedBuffer{max: MaxPatchBytes}
-	if err := r.gitTo(ctx, patch, nil, "diff", "--patch", "--no-renames", "--binary", "--no-ext-diff", "--no-textconv", from, to); err != nil {
+	if err := r.gitTo(ctx, patch, objEnv, "diff", "--patch", "--no-renames", "--binary", "--no-ext-diff", "--no-textconv", from, to); err != nil {
 		return d, err
 	}
 	d.Patch = patch.String()

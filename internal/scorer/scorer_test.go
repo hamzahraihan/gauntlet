@@ -12,8 +12,9 @@ import (
 )
 
 type repo struct {
-	t   *testing.T
-	dir string
+	t      *testing.T
+	dir    string
+	pinned Repo // shared view, one object store per test repo
 }
 
 func newRepo(t *testing.T) *repo {
@@ -25,6 +26,13 @@ func newRepo(t *testing.T) *repo {
 
 func (r *repo) git(args ...string) string {
 	r.t.Helper()
+	return r.gitEnv(nil, args...)
+}
+
+// gitEnv runs git with extra environment variables, after inherited GIT_*
+// entries are dropped so the caller fully controls the repository view.
+func (r *repo) gitEnv(env []string, args ...string) string {
+	r.t.Helper()
 	full := append([]string{
 		"-c", "user.name=test",
 		"-c", "user.email=test@example.com",
@@ -33,6 +41,9 @@ func (r *repo) git(args ...string) string {
 	}, args...)
 	cmd := exec.Command("git", full...)
 	cmd.Dir = r.dir
+	if env != nil {
+		cmd.Env = append(cleanEnv(), env...)
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		r.t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
@@ -76,8 +87,23 @@ func (r *repo) snapshot(base string) string {
 
 // scorerRepo is the pinned view of r.dir used by unit tests: a main worktree
 // whose .git directory is the git dir. Pin itself is exercised separately.
+// The object store is created once per test repo so snapshots from different
+// calls stay readable, and it is removed when the test ends.
 func (r *repo) scorerRepo() Repo {
-	return Repo{Worktree: r.dir, GitDir: filepath.Join(r.dir, ".git")}
+	r.t.Helper()
+	if r.pinned.objects == nil {
+		objects, err := newObjectStore(filepath.Join(r.dir, ".git", "objects"))
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		r.pinned = Repo{Worktree: r.dir, GitDir: filepath.Join(r.dir, ".git"), objects: objects}
+		r.t.Cleanup(func() {
+			if err := r.pinned.Close(); err != nil {
+				r.t.Errorf("Close: %v", err)
+			}
+		})
+	}
+	return r.pinned
 }
 
 func (r *repo) worktree(name string) string {
@@ -262,6 +288,7 @@ func TestSnapshotRefusesRewrittenGitLink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Pin: %v", err)
 	}
+	t.Cleanup(func() { pinned.Close() })
 	marker := filepath.Join(t.TempDir(), "marker")
 	fake := filepath.Join(wt, "fakegit")
 	if err := os.MkdirAll(fake, 0o755); err != nil {
@@ -319,6 +346,7 @@ func TestSnapshotWorksInPinnedWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Pin: %v", err)
 	}
+	t.Cleanup(func() { pinned.Close() })
 	if err := os.WriteFile(filepath.Join(wt, "a.go"), []byte("package a\n\n// changed\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -392,5 +420,149 @@ func TestProtectedStateDetectsIgnoredProtectedFile(t *testing.T) {
 	}
 	if got := setupState.Changed(finalState); !slices.Equal(got, []string{"zz_bypass_test.go"}) {
 		t.Fatalf("Changed = %v, want [zz_bypass_test.go]", got)
+	}
+}
+
+// Trial content must not outlive the trial in the shared object database: a
+// secret staged by a snapshot is written to the private store and removed with
+// it, so a later trial cannot read the blob.
+func TestSnapshotKeepsObjectsOutOfSharedDatabase(t *testing.T) {
+	r := newRepo(t)
+	r.write("main.go", "package main\n")
+	base := r.commit("base")
+
+	const secret = "SA8V3-DUMMY-SECRET-7f3c9a1e"
+	r.write("dummy-secret.txt", secret+"\n")
+
+	countBefore := r.git("count-objects", "-v")
+	objectsBefore := r.git("cat-file", "--batch-all-objects", "--batch")
+
+	rep := r.scorerRepo()
+	env := []string{
+		"GIT_OBJECT_DIRECTORY=" + rep.objects.dir,
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + rep.objects.shared,
+	}
+	tree := r.snapshot(base)
+	if got := strings.TrimSpace(r.gitEnv(env, "cat-file", "-t", tree)); got != "tree" {
+		t.Fatalf("cat-file -t %s = %q, want tree", tree, got)
+	}
+
+	// While the trial lives, its store resolves the tree and the secret blob.
+	if out := r.gitEnv(env, "cat-file", "--batch-all-objects", "--batch"); !strings.Contains(out, secret) {
+		t.Fatal("snapshot object store does not contain the staged secret")
+	}
+	if err := rep.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if got := r.git("count-objects", "-v"); got != countBefore {
+		t.Fatalf("shared object count changed:\nbefore:\n%s\nafter:\n%s", countBefore, got)
+	}
+	objectsAfter := r.git("cat-file", "--batch-all-objects", "--batch")
+	if objectsAfter != objectsBefore {
+		t.Fatal("shared object database changed after Snapshot+Close")
+	}
+	if strings.Contains(objectsAfter, secret) {
+		t.Fatal("snapshot secret retained in the shared object database")
+	}
+}
+
+// Snapshot trees live in the private store while the base commit lives in the
+// shared database; one diff command must resolve both through alternates.
+func TestSnapshotTreeStaysReadableAcrossAlternates(t *testing.T) {
+	r := newRepo(t)
+	r.write("main.go", "package main\n")
+	base := r.commit("base")
+	rep := r.scorerRepo()
+
+	r.write("generated.go", "package main\n\nfunc generated() {}\n")
+	setup, err := rep.Snapshot(context.Background(), base)
+	if err != nil {
+		t.Fatalf("setup Snapshot: %v", err)
+	}
+	r.write("feature.go", "package main\n\nfunc feature() {}\n")
+	final, err := rep.Snapshot(context.Background(), base)
+	if err != nil {
+		t.Fatalf("final Snapshot: %v", err)
+	}
+
+	d, err := rep.DiffTree(context.Background(), setup, final)
+	if err != nil {
+		t.Fatalf("DiffTree(setup, final): %v", err)
+	}
+	if !slices.Equal(d.Paths, []string{"feature.go"}) {
+		t.Fatalf("Paths = %v, want [feature.go]", d.Paths)
+	}
+	if !strings.Contains(d.Patch, "func feature") {
+		t.Fatalf("Patch does not contain the new file: %q", d.Patch)
+	}
+
+	all, err := rep.DiffTree(context.Background(), base, final)
+	if err != nil {
+		t.Fatalf("DiffTree(base, final): %v", err)
+	}
+	slices.Sort(all.Paths)
+	want := []string{"feature.go", "generated.go"}
+	if !slices.Equal(all.Paths, want) {
+		t.Fatalf("Paths = %v, want %v", all.Paths, want)
+	}
+}
+
+// Each Pin owns a distinct private object directory, and Close removes it once
+// for every copy of the Repo.
+func TestObjectStoresAreIndependentAndCloseRemovesThem(t *testing.T) {
+	r := newRepo(t)
+	r.write("a.go", "package a\n")
+	base := r.commit("base")
+	wtA := r.worktree("a")
+	wtB := r.worktree("b")
+
+	a, err := Pin(context.Background(), r.dir, wtA)
+	if err != nil {
+		t.Fatalf("Pin a: %v", err)
+	}
+	b, err := Pin(context.Background(), r.dir, wtB)
+	if err != nil {
+		t.Fatalf("Pin b: %v", err)
+	}
+	if a.objects == nil || b.objects == nil {
+		t.Fatal("Pin did not create an object store")
+	}
+	dirA, dirB := a.objects.dir, b.objects.dir
+	if dirA == dirB {
+		t.Fatalf("independent Repos share object dir %s", dirA)
+	}
+	for _, dir := range []string{dirA, dirB} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatalf("object dir %s: %v", dir, err)
+		}
+	}
+	if !samePath(a.objects.shared, filepath.Join(r.dir, ".git", "objects")) {
+		t.Fatalf("shared object dir = %s, want the repository's", a.objects.shared)
+	}
+
+	// Copies share the store, and Close is idempotent.
+	copyA := a
+	if err := copyA.Close(); err != nil {
+		t.Fatalf("copy Close: %v", err)
+	}
+	if _, err := os.Stat(dirA); !os.IsNotExist(err) {
+		t.Fatalf("object dir %s still present after Close: %v", dirA, err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+	if err := copyA.Close(); err != nil {
+		t.Fatalf("third Close: %v", err)
+	}
+	// A closed Repo never falls back to writing the shared database.
+	if _, err := a.Snapshot(context.Background(), base); err == nil {
+		t.Fatal("Snapshot after Close succeeded")
+	}
+	if _, err := os.Stat(dirB); err != nil {
+		t.Fatalf("closing a removed b's object dir: %v", err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatalf("b Close: %v", err)
 	}
 }
