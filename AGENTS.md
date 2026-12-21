@@ -122,3 +122,7 @@ Five canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-f
 ### Domain docs
 
 Single-context: `GLOSSARY.md` at the repo root, ADRs under `docs/decisions/`. See `docs/agents/domain.md`.
+
+### Gauntlet usage skills
+
+Agent-facing skills that teach a coding agent to drive Gauntlet (eval -> report), author task specs, read runs, write profiles and connect over MCP. Catalog and format notes: `docs/agents/skills.md`.
