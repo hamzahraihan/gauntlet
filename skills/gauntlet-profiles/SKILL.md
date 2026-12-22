@@ -33,6 +33,8 @@ What validation enforces: at least one profile; unique lowercase-slug names; `ag
 
 `gauntlet validate` also checks that the first token of each command is an executable on this machine (PATH or a path). Config loading itself stays lenient, so a profile for another machine still loads.
 
+Profiles can also live in the global config at `<home>/.gauntlet/gauntlet.yaml` (on Windows, `C:\Users\<you>\.gauntlet\gauntlet.yaml`). It is the base layer: the project's `gauntlet.yaml` overrides it, and profiles merge by name with the project winning. An explicit `--config PATH` bypasses the global layer entirely.
+
 ## Comparing agents fairly
 
 - Pin the agent, not just the model. The shipped OpenCode profiles use `--agent build`: a user-level agent plugin can give its own agents a different model and fall back mid-session, silently invalidating the comparison.
