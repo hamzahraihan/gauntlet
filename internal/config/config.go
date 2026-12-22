@@ -75,7 +75,76 @@ func Load(path string) (*Config, error) {
 	}
 	defer f.Close()
 
-	dec := yaml.NewDecoder(f)
+	s, err := decodeSpec(f, path)
+	if err != nil {
+		return nil, err
+	}
+	cfg, problems := s.config()
+	if len(problems) > 0 {
+		return nil, fmt.Errorf("%s: %w", path, &ValidationError{Problems: problems})
+	}
+	return cfg, nil
+}
+
+// GlobalPath is the user-wide config file: <home>/.gauntlet/gauntlet.yaml. A
+// project config layers on top of it.
+func GlobalPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("global config: %w", err)
+	}
+	return filepath.Join(home, ".gauntlet", "gauntlet.yaml"), nil
+}
+
+// LoadLayered loads the project config at projectPath on top of the user-wide
+// config (GlobalPath). A missing file is fine at either layer, but at least one
+// must exist; an unreadable or invalid file is an error. Defaults fall back
+// project, then global, then the built-in values, and profiles merge by name
+// with a project profile replacing a global one of the same name. Load stays
+// single-file, so an explicit --config bypasses the global layer.
+func LoadLayered(projectPath string) (*Config, error) {
+	globalPath, err := GlobalPath()
+	if err != nil {
+		return nil, err
+	}
+	global, err := readSpec(globalPath)
+	if err != nil {
+		return nil, err
+	}
+	project, err := readSpec(projectPath)
+	if err != nil {
+		return nil, err
+	}
+	if global == nil && project == nil {
+		// Same shape as the single-file error: it names the project path.
+		return nil, &os.PathError{Op: "open", Path: projectPath, Err: os.ErrNotExist}
+	}
+
+	var sources []string
+	for _, layer := range []struct {
+		path string
+		s    *spec
+	}{{globalPath, global}, {projectPath, project}} {
+		if layer.s == nil {
+			continue
+		}
+		if err := layer.s.checkSchema(); err != nil {
+			return nil, fmt.Errorf("%s: %w", layer.path, err)
+		}
+		sources = append(sources, layer.path)
+	}
+
+	merged := mergeSpecs(global, project)
+	cfg, problems := merged.config()
+	if len(problems) > 0 {
+		return nil, fmt.Errorf("%s: %w", strings.Join(sources, " + "), &ValidationError{Problems: problems})
+	}
+	return cfg, nil
+}
+
+// decodeSpec parses one config document. Validation is left to the caller.
+func decodeSpec(r io.Reader, path string) (*spec, error) {
+	dec := yaml.NewDecoder(r)
 	dec.KnownFields(true)
 
 	var s spec
@@ -85,12 +154,81 @@ func Load(path string) (*Config, error) {
 		}
 		return nil, fmt.Errorf("%s: parse: %w", path, err)
 	}
+	return &s, nil
+}
 
-	cfg, problems := s.config()
-	if len(problems) > 0 {
-		return nil, fmt.Errorf("%s: %w", path, &ValidationError{Problems: problems})
+// readSpec decodes one config file. A missing file returns (nil, nil): the
+// caller decides whether that is fatal.
+func readSpec(path string) (*spec, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
-	return cfg, nil
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return decodeSpec(f, path)
+}
+
+// checkSchema is the only validation done per file before merging: each file
+// that participates must be a version this package understands.
+func (s *spec) checkSchema() error {
+	if s.Schema != Schema {
+		return &ValidationError{Problems: []string{fmt.Sprintf("schema: must be %d, got %d", Schema, s.Schema)}}
+	}
+	return nil
+}
+
+// mergeSpecs lays project over global. Either may be nil. Defaults merge field
+// by field, so a project that sets only trials keeps the global parallel.
+func mergeSpecs(global, project *spec) *spec {
+	merged := &spec{}
+	if global != nil {
+		merged.Schema = global.Schema
+		merged.Defaults = global.Defaults
+		merged.Profiles = append(merged.Profiles, global.Profiles...)
+	}
+	if project == nil {
+		return merged
+	}
+	merged.Schema = project.Schema
+	if project.Defaults != nil {
+		if merged.Defaults == nil {
+			merged.Defaults = &defaultsSpec{}
+		} else {
+			// Copy before writing: the global spec must not be mutated
+			// through the shared pointer.
+			d := *merged.Defaults
+			merged.Defaults = &d
+		}
+		if project.Defaults.Trials != nil {
+			merged.Defaults.Trials = project.Defaults.Trials
+		}
+		if project.Defaults.Parallel != nil {
+			merged.Defaults.Parallel = project.Defaults.Parallel
+		}
+	}
+	merged.Profiles = mergeProfiles(merged.Profiles, project.Profiles)
+	return merged
+}
+
+// mergeProfiles drops every base profile whose name also appears in override,
+// then appends all of override. Duplicates inside one file survive, so the
+// merged validation reports them exactly as Load would.
+func mergeProfiles(base, override []profileSpec) []profileSpec {
+	replaced := make(map[string]bool, len(override))
+	for _, p := range override {
+		replaced[strings.TrimSpace(p.Name)] = true
+	}
+	out := make([]profileSpec, 0, len(base)+len(override))
+	for _, p := range base {
+		if replaced[strings.TrimSpace(p.Name)] {
+			continue
+		}
+		out = append(out, p)
+	}
+	return append(out, override...)
 }
 
 // ExecutableProblems returns one problem per profile whose executable — the

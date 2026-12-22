@@ -477,6 +477,246 @@ func TestLoadMissingFile(t *testing.T) {
 	}
 }
 
+// setHome points os.UserHomeDir at dir on every platform Go supports here:
+// HOME on Unix, USERPROFILE on Windows.
+func setHome(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+}
+
+func writeConfigFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func profileNames(c *Config) string {
+	var names []string
+	for _, p := range c.Profiles {
+		names = append(names, p.Name)
+	}
+	return strings.Join(names, ",")
+}
+
+func TestGlobalPath(t *testing.T) {
+	home := t.TempDir()
+	setHome(t, home)
+
+	got, err := GlobalPath()
+	if err != nil {
+		t.Fatalf("GlobalPath: %v", err)
+	}
+	want := filepath.Join(home, ".gauntlet", "gauntlet.yaml")
+	if got != want {
+		t.Errorf("GlobalPath = %q, want %q", got, want)
+	}
+}
+
+func TestLoadLayered(t *testing.T) {
+	const (
+		globalOnly = `schema: 1
+defaults:
+  trials: 7
+  parallel: 5
+profiles:
+  - name: zeta
+    agent: global
+    command: global {{prompt_file}}
+`
+		projectOnly = `schema: 1
+profiles:
+  - name: alpha
+    agent: project
+    command: project {{prompt_file}}
+`
+		projectTrialsOnly = `schema: 1
+defaults:
+  trials: 9
+profiles:
+  - name: alpha
+    agent: project
+    command: project {{prompt_file}}
+`
+		projectReplacesZeta = `schema: 1
+profiles:
+  - name: zeta
+    agent: project
+    command: project {{prompt_file}}
+`
+	)
+
+	tests := []struct {
+		name    string
+		global  string // "" means the global file is absent
+		project string // "" means the project file is absent
+		wantErr string
+		check   func(t *testing.T, c *Config)
+	}{
+		{
+			name:   "global only",
+			global: globalOnly,
+			check: func(t *testing.T, c *Config) {
+				if c.Defaults != (Defaults{Trials: 7, Parallel: 5}) {
+					t.Errorf("Defaults = %+v", c.Defaults)
+				}
+				if got := profileNames(c); got != "zeta" {
+					t.Errorf("profiles = %s", got)
+				}
+				if c.Profiles[0].Agent != "global" {
+					t.Errorf("Agent = %q", c.Profiles[0].Agent)
+				}
+			},
+		},
+		{
+			name:    "project only",
+			project: projectOnly,
+			check: func(t *testing.T, c *Config) {
+				if c.Defaults != (Defaults{Trials: DefaultTrials, Parallel: DefaultParallel}) {
+					t.Errorf("Defaults = %+v", c.Defaults)
+				}
+				if got := profileNames(c); got != "alpha" {
+					t.Errorf("profiles = %s", got)
+				}
+			},
+		},
+		{
+			name:    "project overrides one default and keeps the other",
+			global:  globalOnly,
+			project: projectTrialsOnly,
+			check: func(t *testing.T, c *Config) {
+				if c.Defaults != (Defaults{Trials: 9, Parallel: 5}) {
+					t.Errorf("Defaults = %+v, want project trials and global parallel", c.Defaults)
+				}
+			},
+		},
+		{
+			name:    "profile overridden by name",
+			global:  globalOnly,
+			project: projectReplacesZeta,
+			check: func(t *testing.T, c *Config) {
+				if got := profileNames(c); got != "zeta" {
+					t.Fatalf("profiles = %s, want only zeta", got)
+				}
+				if c.Profiles[0].Agent != "project" {
+					t.Errorf("Agent = %q, want the project definition", c.Profiles[0].Agent)
+				}
+			},
+		},
+		{
+			name:    "profiles union sorted by name",
+			global:  globalOnly,
+			project: projectOnly,
+			check: func(t *testing.T, c *Config) {
+				if got := profileNames(c); got != "alpha,zeta" {
+					t.Errorf("profiles = %s, want alpha,zeta", got)
+				}
+			},
+		},
+		{
+			name: "neither file",
+			check: func(t *testing.T, c *Config) {
+				// The error is checked below; it must name the project path.
+			},
+			wantErr: "gauntlet.yaml",
+		},
+		{
+			name:    "invalid global file",
+			global:  "schema: 2\nprofiles:\n  - name: p\n    agent: a\n    command: a {{prompt_file}}\n",
+			project: projectOnly,
+			wantErr: "schema",
+		},
+		{
+			name:    "invalid merged result",
+			global:  "schema: 1\nprofiles: []\n",
+			project: "schema: 1\ndefaults:\n  trials: 0\nprofiles:\n  - name: p\n    agent: a\n    command: a {{prompt_file}}\n",
+			wantErr: "defaults.trials",
+		},
+		{
+			name: "duplicate names inside one file are not hidden by the merge",
+			global: `schema: 1
+profiles:
+  - name: same
+    agent: a
+    command: a {{prompt_file}}
+  - name: same
+    agent: b
+    command: b {{prompt_file}}
+`,
+			wantErr: "duplicate",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			setHome(t, home)
+			projectPath := filepath.Join(t.TempDir(), "gauntlet.yaml")
+			if tt.global != "" {
+				writeConfigFile(t, filepath.Join(home, ".gauntlet", "gauntlet.yaml"), tt.global)
+			}
+			if tt.project != "" {
+				writeConfigFile(t, projectPath, tt.project)
+			}
+
+			cfg, err := LoadLayered(projectPath)
+			if tt.wantErr != "" {
+				if err == nil {
+					t.Fatalf("LoadLayered succeeded, want error containing %q", tt.wantErr)
+				}
+				if !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %q, want substring %q", err, tt.wantErr)
+				}
+				if tt.name == "neither file" && !strings.Contains(err.Error(), projectPath) {
+					t.Errorf("error = %q, want it to name %q", err, projectPath)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadLayered: %v", err)
+			}
+			if tt.check != nil {
+				tt.check(t, cfg)
+			}
+		})
+	}
+}
+
+func TestLoadSingleFileIgnoresGlobal(t *testing.T) {
+	home := t.TempDir()
+	setHome(t, home)
+	writeConfigFile(t, filepath.Join(home, ".gauntlet", "gauntlet.yaml"), `schema: 1
+defaults:
+  trials: 11
+profiles:
+  - name: global-only
+    agent: g
+    command: g {{prompt_file}}
+`)
+	projectPath := filepath.Join(t.TempDir(), "gauntlet.yaml")
+	writeConfigFile(t, projectPath, `schema: 1
+profiles:
+  - name: project-only
+    agent: p
+    command: p {{prompt_file}}
+`)
+
+	cfg, err := Load(projectPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := profileNames(cfg); got != "project-only" {
+		t.Errorf("profiles = %s, want only the project profile", got)
+	}
+	if cfg.Defaults.Trials != DefaultTrials {
+		t.Errorf("Trials = %d, want %d (global defaults must not apply)", cfg.Defaults.Trials, DefaultTrials)
+	}
+}
+
 func TestExecutableProblems(t *testing.T) {
 	// The spaced directory also proves a quoted first token is parsed as one
 	// path, not split at the space (the omp profile's path contains one).

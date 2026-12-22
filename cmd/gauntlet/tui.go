@@ -37,7 +37,8 @@ func cmdTUI(args []string, stdout, stderr io.Writer) int {
 
 	// Browsing recorded runs needs only the store, so a missing or broken
 	// config degrades to viewer-only (no launcher) instead of exiting.
-	cfg, cfgOK := loadTUIConfig(*configPath, stderr)
+	explicit := configExplicit(fs)
+	cfg, cfgOK := loadTUIConfig(*configPath, explicit, stderr)
 
 	// A missing or broken suites directory must not stop the viewer: recorded
 	// runs are still browsable, only launching is unavailable.
@@ -85,7 +86,7 @@ func cmdTUI(args []string, stdout, stderr io.Writer) int {
 
 	var launcher tui.Launcher
 	if cfgOK {
-		launcher = &tuiLauncher{cfg: cfg, configPath: *configPath, store: st}
+		launcher = &tuiLauncher{cfg: cfg, configPath: *configPath, configExplicit: explicit, store: st}
 	}
 	if err := tui.Run(tui.Options{
 		Data:            st,
@@ -104,8 +105,8 @@ func cmdTUI(args []string, stdout, stderr io.Writer) int {
 // loadTUIConfig loads the config for the TUI. On failure it warns to stderr
 // and returns an empty config with ok=false, so the caller can open the
 // viewer without a launcher instead of refusing to start.
-func loadTUIConfig(path string, stderr io.Writer) (cfg *config.Config, ok bool) {
-	cfg, err := config.Load(path)
+func loadTUIConfig(path string, explicit bool, stderr io.Writer) (cfg *config.Config, ok bool) {
+	cfg, err := loadConfigPath(path, explicit)
 	if err != nil {
 		fmt.Fprintf(stderr, "config: %v\n", err)
 		return &config.Config{}, false
@@ -116,9 +117,10 @@ func loadTUIConfig(path string, stderr io.Writer) (cfg *config.Config, ok bool) 
 // tuiLauncher adapts a LaunchRequest from the TUI to a run.Execute call, the
 // same way cmdRun does for the CLI.
 type tuiLauncher struct {
-	cfg        *config.Config
-	configPath string
-	store      store.Store
+	cfg            *config.Config
+	configPath     string
+	configExplicit bool
+	store          store.Store
 }
 
 func (l *tuiLauncher) Launch(ctx context.Context, req tui.LaunchRequest, onTrial func(model.Trial)) (model.RunResult, error) {
@@ -162,7 +164,7 @@ func (l *tuiLauncher) Launch(ctx context.Context, req tui.LaunchRequest, onTrial
 		CacheDir:      cacheDir,
 		Offline:       req.Offline,
 		Strict:        req.Strict,
-		ConfigHash:    fileHash(l.configPath),
+		ConfigHash:    configHash(l.configPath, l.configExplicit),
 		Version:       version(),
 		OnTrial:       onTrial,
 	})

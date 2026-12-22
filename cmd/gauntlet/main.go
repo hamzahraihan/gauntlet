@@ -149,7 +149,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		memoryBytes = parsed
 	}
 
-	cfg, err := config.Load(*configPath)
+	cfg, err := loadConfig(fs, *configPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "config: %v\n", err)
 		return 2
@@ -221,7 +221,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		Offline:        *offline,
 		RequireSandbox: *requireSandbox,
 		Strict:         *strict,
-		ConfigHash:     fileHash(*configPath),
+		ConfigHash:     configHash(*configPath, configExplicit(fs)),
 		Version:        version(),
 	})
 	// Spans ended when Execute returned, so they are all in the recorder now.
@@ -900,13 +900,64 @@ func selectTasks(s *suite.Suite, ids string) error {
 	return nil
 }
 
-func fileHash(path string) string {
-	b, err := os.ReadFile(path)
-	if err != nil {
+// loadConfig loads the project config. Without an explicit --config it layers
+// the user-wide global config underneath; an explicit --config is a bypass
+// that reads only that file.
+func loadConfig(fs *flag.FlagSet, projectPath string) (*config.Config, error) {
+	return loadConfigPath(projectPath, configExplicit(fs))
+}
+
+func loadConfigPath(projectPath string, explicit bool) (*config.Config, error) {
+	if explicit {
+		return config.Load(projectPath)
+	}
+	return config.LoadLayered(projectPath)
+}
+
+// configExplicit reports whether --config was passed, rather than left at its
+// default. The default value alone cannot tell the two apart.
+func configExplicit(fs *flag.FlagSet) bool {
+	explicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "config" {
+			explicit = true
+		}
+	})
+	return explicit
+}
+
+// configHash covers every config file that fed a run, so a change in either the
+// global or the project config changes the recorded hash. An explicit --config
+// bypasses the global layer, so only that file is hashed.
+func configHash(projectPath string, explicit bool) string {
+	paths := []string{projectPath}
+	if !explicit {
+		if globalPath, err := config.GlobalPath(); err == nil {
+			paths = append([]string{globalPath}, paths...)
+		}
+	}
+	return filesHash(paths...)
+}
+
+// filesHash hashes the contents of the files that exist, in order, with a
+// length prefix so adjacent contents cannot be confused. It returns "" when
+// none can be read, matching the old single-file hash of a missing file.
+func filesHash(paths ...string) string {
+	h := sha256.New()
+	read := false
+	for _, path := range paths {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		read = true
+		fmt.Fprintf(h, "%d\x00", len(b))
+		h.Write(b)
+	}
+	if !read {
 		return ""
 	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func version() string {
@@ -938,7 +989,7 @@ compare flags:
   --baseline RUN_ID     baseline run (default: stored baseline for the suite)
 
 run flags:
-  --config PATH         config file (default gauntlet.yaml)
+  --config PATH         config file (default gauntlet.yaml, layered over ~/.gauntlet/gauntlet.yaml)
   --profiles a,b        profiles to run (default: all)
   --task a,b            only these task ids (default: all in the suite)
   --trials N            trials per cell (default: config, 3)

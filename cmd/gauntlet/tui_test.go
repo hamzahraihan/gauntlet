@@ -10,7 +10,7 @@ import (
 
 func TestLoadTUIConfigMissingFileDegrades(t *testing.T) {
 	var stderr bytes.Buffer
-	cfg, ok := loadTUIConfig(filepath.Join(t.TempDir(), "absent.yaml"), &stderr)
+	cfg, ok := loadTUIConfig(filepath.Join(t.TempDir(), "absent.yaml"), true, &stderr)
 	if ok {
 		t.Fatal("loadTUIConfig with a missing file returned ok=true, want false")
 	}
@@ -28,7 +28,7 @@ func TestLoadTUIConfigValidFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg, ok := loadTUIConfig(path, &bytes.Buffer{})
+	cfg, ok := loadTUIConfig(path, true, &bytes.Buffer{})
 	if !ok {
 		t.Fatal("loadTUIConfig with a valid file returned ok=false, want true")
 	}

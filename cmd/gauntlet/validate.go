@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/hamzahraihan/gauntlet/internal/config"
 	"github.com/hamzahraihan/gauntlet/internal/model"
 	"github.com/hamzahraihan/gauntlet/internal/proc"
 	"github.com/hamzahraihan/gauntlet/internal/run"
@@ -42,7 +41,7 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	}
 	named := fs.NArg() == 1
 
-	cfg, err := config.Load(*configPath)
+	cfg, err := loadConfig(fs, *configPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "config: %v\n", err)
 		return 2
