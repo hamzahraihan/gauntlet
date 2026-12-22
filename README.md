@@ -69,6 +69,10 @@ The three OpenCode flags matter for a fair comparison. `--agent build` pins the 
 
 Free-tier quota is per provider and can disappear. When a model's allowance runs out, OpenCode exits almost immediately with `Error: Free usage limit reached`; Gauntlet scores that process as `failed`, because the agent did not complete the task. Read the trial's `agent.log` before blaming the model, and keep more than one profile with live quota in `gauntlet.yaml`.
 
+## Configuration
+
+Gauntlet reads `<home>/.gauntlet/gauntlet.yaml` (on Windows, `C:\Users\<you>\.gauntlet\gauntlet.yaml`) as a global base layer under the project's `gauntlet.yaml`. Project values override global ones, and profiles merge by name: a project profile replaces the global profile with the same name, while global profiles the project does not redefine stay available. That keeps one set of profiles for every project without losing per-project overrides. `--config PATH` loads one explicit file and bypasses the global layer entirely. Suites (`suites/`) and run state (`.gauntlet/`) always stay with the project. See [ADR 0014](docs/decisions/0014-global-config-layers-under-project-config.md).
+
 ## Terminal UI
 
 `gauntlet tui [--config PATH]` opens a full-screen terminal interface for the same recorded runs the other commands show, and can launch new ones:
