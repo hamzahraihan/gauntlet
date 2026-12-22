@@ -8,8 +8,10 @@ Reusable skills that teach a coding agent to drive Gauntlet. The canonical copie
 |---|---|
 | `gauntlet-eval` | running an eval end to end: validate -> run -> report -> compare, from the CLI or through `gauntlet serve-mcp` |
 | `gauntlet-task-spec` | authoring or fixing `suites/<suite>/<task>.yaml` |
+| `gauntlet-task-design` | designing a task that discriminates: repo, commit, defect, prompt, protected paths, budgets |
 | `gauntlet-runs` | interpreting a report table, `run.json`, or a baseline/compare verdict |
 | `gauntlet-profiles` | adding or fixing profiles in `gauntlet.yaml`, or comparing agents fairly |
+| `gauntlet-tracing` | spans, `gauntlet trace`, OTLP export and Langfuse setup |
 | `gauntlet-mcp-setup` | connecting Gauntlet to an MCP-capable agent as tools |
 
 ## Install
