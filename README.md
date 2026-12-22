@@ -12,7 +12,7 @@ It answers three questions with data instead of gut feeling:
 
 ## Status
 
-v1 is functional: `init`, `validate`, `run`, `report`, `baseline`, `compare` and `tui` work end to end on Windows. The agentbox runner was verified in WSL2 with a no-network probe, and can now pass an explicit network mode to hosted-model trials inside the sandbox (see [Degraded runs](#degraded-runs)). Antakarsa integration is verified against 0.1.0 (contract 1.10.0); this machine does not install the binary, so runs fall back to plain git worktrees unless `antakarsa` is on `PATH`. The example below is a real run, not a mock.
+v1 is functional: `init`, `validate`, `run`, `report`, `baseline`, `compare` and `tui` work end to end on Windows. The agentbox runner was verified in WSL2 with a no-network probe, and can now pass an explicit network mode to hosted-model trials inside the sandbox (see [Degraded runs](#degraded-runs)). Antakarsa integration is verified against 0.1.0 (contract 1.10.0); this machine does not install the binary, so runs fall back to plain git worktrees unless `antakarsa` is on `PATH`. The example below is a real run, not a mock. An MCP server (`gauntlet serve-mcp`) and agent skills under `skills/` let an AI agent drive Gauntlet from inside its own session.
 
 Not done yet: hosted dashboard, LLM-as-judge scoring, and full hosted-model trials inside the sandbox.
 
@@ -183,6 +183,12 @@ Register it in an MCP client, for example in `opencode.json`:
 ```
 
 Use an absolute path to the binary when `gauntlet` is not on `PATH`.
+
+## Agent skills
+
+`skills/` packages agent-facing skills that teach a coding agent to drive Gauntlet: run an eval and read the report, author and design task specs, write agent profiles, interpret runs and regressions, trace a run, and connect over MCP. Catalog and format notes: `docs/agents/skills.md`.
+
+Install one by copying its folder into your agent's skills directory, for example `~/.config/opencode/skills/` for every project or `.opencode/skills/` for a single project, then restart the session.
 
 ## Tracing
 
